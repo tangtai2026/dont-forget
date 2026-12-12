@@ -1,0 +1,23 @@
+# Android Studio
+.gradle/
+.idea/
+*.iml
+.kotlin/
+.navigation/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Gradle 构建目录
+build/
+*/build/
+
+# 本机专属配置
+local.properties
+
+# 设备验收产生的截图、日志和界面导出，结论回写在 issue 中
+/evidence/
+
+# 系统文件
+.DS_Store
+Thumbs.db

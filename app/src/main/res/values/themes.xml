@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 不使用系统默认的标题栏，界面全部由 Compose 绘制。 -->
+    <style name="Theme.DontForget" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
