@@ -12,12 +12,12 @@ import kotlinx.coroutines.launch
 
 private const val EXTRA_TRIGGER = "trigger"
 
-/** 在三个时间点安排闹钟。设置变化后调用 scheduleAll 重新安排。 */
+/** 在设定的时间点安排闹钟。设置变化后调用 scheduleAll 重新安排。 */
 class TimeAlarmScheduler(private val context: Context) {
     private val manager = context.getSystemService(AlarmManager::class.java)
 
     /** 是否允许使用精确闹钟。拿不到时改用不精确的闹钟，提醒会稍晚一些，但仍然会发出。 */
-    fun canScheduleExact(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || manager.canScheduleExactAlarms()
+    fun canScheduleExact(): Boolean = canScheduleExact(manager)
 
     /** 设置变化时重新安排全部时间点。 */
     fun scheduleAll(settings: SettingsEntity) {
@@ -30,6 +30,11 @@ class TimeAlarmScheduler(private val context: Context) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             if (trigger == TimeTrigger.LEAVE_HOME_FALLBACK && !settings.leaveHomeFallbackEnabled) {
+                manager.cancel(pending)
+                return@forEach
+            }
+            // 有身体活动权限时按熄屏和静置判断睡前，不需要在固定时间提醒。
+            if (trigger == TimeTrigger.BEDTIME_FALLBACK && hasActivityRecognitionPermission(context)) {
                 manager.cancel(pending)
                 return@forEach
             }
@@ -49,11 +54,17 @@ class TimeAlarmScheduler(private val context: Context) {
     }
 }
 
+/** 是否允许使用精确闹钟。 */
+internal fun canScheduleExact(manager: AlarmManager): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.S || manager.canScheduleExactAlarms()
+
 /** 到达设定时间时做出判断。 */
 class TimeAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val name = intent.getStringExtra(EXTRA_TRIGGER)
         val trigger = TimeTrigger.entries.firstOrNull { it.name == name } ?: return
+        // 用户后来授予了身体活动权限，残留的闹钟不再提醒。
+        if (trigger == TimeTrigger.BEDTIME_FALLBACK && hasActivityRecognitionPermission(context)) return
         val pending = goAsync()
         (context.applicationContext as DontForgetApp).triggerHandler.onTimeReached(trigger) { pending.finish() }
     }

@@ -33,6 +33,12 @@ class MainActivity : ComponentActivity() {
     private val requestNotificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    /** 用户在首页点了“授权”之后申请身体活动权限。拿到权限后，睡前改为按熄屏和静置判断。 */
+    private val requestActivityPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) (applicationContext as DontForgetApp).onStillnessAvailabilityChanged()
+        }
+
     /** 通知要求打开的情境编号，进入界面后取出一次。 */
     private val requestedContextId = mutableStateOf<String?>(null)
 
@@ -98,6 +104,9 @@ class MainActivity : ComponentActivity() {
                             onOpenChecklist = { openedContextId = it },
                             onOpenSettings = { showSettings = true },
                             onOpenJudgments = { showJudgments = true },
+                            onRequestActivityPermission = {
+                                requestActivityPermission.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                            },
                         )
                     }
                 }

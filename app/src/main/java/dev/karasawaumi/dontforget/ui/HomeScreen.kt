@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.karasawaumi.dontforget.DontForgetApp
 import dev.karasawaumi.dontforget.delivery.AppNotifications
+import dev.karasawaumi.dontforget.logic.hasActivityRecognitionPermission
 
 /** 首页：显示应用名、八个内置情境和用户新建的情境，点击情境进入它的清单。 */
 @Composable
@@ -32,6 +33,7 @@ fun HomeScreen(
     onOpenChecklist: (contextId: String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenJudgments: () -> Unit,
+    onRequestActivityPermission: () -> Unit,
 ) {
     val repository = (LocalContext.current.applicationContext as DontForgetApp).checklistRepository
     val contexts by repository.observeContexts()
@@ -40,8 +42,10 @@ fun HomeScreen(
     val context = LocalContext.current
     // 每次回到前台时重新检查，用户从系统设置返回后提示会跟着更新。
     var notificationsEnabled by remember { mutableStateOf(AppNotifications.areEnabled(context)) }
+    var activityPermissionGranted by remember { mutableStateOf(hasActivityRecognitionPermission(context)) }
     LifecycleResumeEffect(Unit) {
         notificationsEnabled = AppNotifications.areEnabled(context)
+        activityPermissionGranted = hasActivityRecognitionPermission(context)
         onPauseOrDispose { }
     }
 
@@ -64,6 +68,18 @@ fun HomeScreen(
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
+        }
+        // 规格文档第 4.3 节：没有身体活动权限时，睡前情境改为在准备睡觉时间提醒。
+        if (!activityPermissionGranted) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp)) {
+                Text(
+                    text = "没有身体活动权限，无法判断手机是否静置，睡前清单改为在准备睡觉时间提醒。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onRequestActivityPermission) { Text(text = "授权") }
+            }
         }
         LazyColumn {
             items(contexts, key = { it.contextId }) { context ->

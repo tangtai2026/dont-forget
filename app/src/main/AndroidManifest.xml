@@ -10,7 +10,9 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- 手机重启后恢复闹钟。 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- 用一个前台服务在后台长期监听解锁。 -->
+    <!-- 判断手机是否静置，用来识别睡前。 -->
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <!-- 用一个前台服务在后台长期监听解锁和熄屏。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
@@ -35,15 +37,25 @@
             android:name=".delivery.ReminderActionReceiver"
             android:exported="false" />
 
-        <!-- 长期监听手机解锁。 -->
+        <!-- 长期监听手机解锁和熄屏。 -->
         <service
             android:name=".logic.SignalService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Listen for the phone being unlocked, to detect that the user has woken up" />
+                android:value="Listen for the phone being unlocked or its screen turning off, to detect that the user has woken up or is going to bed" />
         </service>
+
+        <!-- 熄屏后静置达到静置防抖时长。 -->
+        <receiver
+            android:name=".logic.StillnessAlarmReceiver"
+            android:exported="false" />
+
+        <!-- 身体活动有更新。 -->
+        <receiver
+            android:name=".logic.ActivityUpdateReceiver"
+            android:exported="false" />
 
         <!-- 到达设定的时刻时做出判断。 -->
         <receiver

@@ -4,6 +4,9 @@ import android.content.Context
 import dev.karasawaumi.dontforget.data.AppDatabase
 import dev.karasawaumi.dontforget.data.Handling
 import dev.karasawaumi.dontforget.data.ReminderRecordEntity
+import dev.karasawaumi.dontforget.data.SettingsEntity
+import dev.karasawaumi.dontforget.logic.JudgmentRules
+import dev.karasawaumi.dontforget.logic.nightStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
@@ -33,7 +36,17 @@ class ReminderRepository(
                     triggeredAt = System.currentTimeMillis(),
                 ),
             )
-            AppNotifications.show(context, recordId, contextId, title, reason)
+            // 夜间时段内的所有通知都用夜间渠道，只震动不响铃（规格文档第 7.3 节）。
+            val now = System.currentTimeMillis()
+            val settings = database.settingsDao().getSettings() ?: SettingsEntity()
+            val start = nightStart(now, settings.bedtimePrepMinutes)
+            val night = JudgmentRules.isNight(
+                now = now,
+                nightStart = start,
+                wakeEarliestMinutes = settings.wakeEarliestMinutes,
+                events = database.eventRecordDao().since(start),
+            )
+            AppNotifications.show(context, recordId, contextId, title, reason, night)
         }
     }
 

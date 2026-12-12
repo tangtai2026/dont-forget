@@ -22,6 +22,12 @@ object AppNotifications {
     /** 白天使用的通知渠道。 */
     const val DAY_CHANNEL = "day"
 
+    /**
+     * 夜间使用的渠道（规格文档第 7.3 节和第 12.3 节）：只轻震一下，不响铃、不亮屏。
+     * 渠道的重要性在创建之后不能修改，所以必须与白天的渠道分开。
+     */
+    const val NIGHT_CHANNEL = "night"
+
     /** 常驻通知使用的渠道，重要性最低：不发出声音，状态栏上不显示图标。 */
     const val LISTENER_CHANNEL = "listener"
 
@@ -31,6 +37,14 @@ object AppNotifications {
         manager.createNotificationChannel(
             NotificationChannel(DAY_CHANNEL, "清单提醒", NotificationManager.IMPORTANCE_DEFAULT),
         )
+        // 重要性保持“默认”：重要性“低”的渠道在模拟器上没有产生震动。
+        // 响铃由渠道的铃声决定，这里不设铃声，所以只震动。
+        val night = NotificationChannel(NIGHT_CHANNEL, "清单提醒（夜间）", NotificationManager.IMPORTANCE_DEFAULT)
+        // 不设铃声，所以不会响。震动指定为短促的一下。屏幕是否会被点亮取决于机型，需要在真机上确认。
+        night.setSound(null, null)
+        night.enableVibration(true)
+        night.vibrationPattern = longArrayOf(0, 200)
+        manager.createNotificationChannel(night)
         manager.createNotificationChannel(
             NotificationChannel(LISTENER_CHANNEL, "后台监听", NotificationManager.IMPORTANCE_MIN),
         )
@@ -41,7 +55,7 @@ object AppNotifications {
         NotificationCompat.Builder(context, LISTENER_CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Dont Forget 正在后台监听")
-            .setContentText("监听手机解锁，用来判断起床等情境")
+            .setContentText("监听手机解锁和熄屏，用来判断起床、睡前等情境")
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .build()
@@ -52,8 +66,9 @@ object AppNotifications {
     /**
      * 发出一条清单提醒。recordId 是这条提醒在提醒记录表中的编号，也用作通知的编号。
      * 点击通知正文进入对应的清单页，三个按钮交给 ReminderActionReceiver 处理。
+     * night 为 true 表示当前是夜间时段，使用夜间渠道。
      */
-    fun show(context: Context, recordId: Long, contextId: String, title: String, reason: String) {
+    fun show(context: Context, recordId: Long, contextId: String, title: String, reason: String, night: Boolean) {
         if (!areEnabled(context)) return
 
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -79,7 +94,7 @@ object AppNotifications {
             return NotificationCompat.Action.Builder(0, handling.label, pending).build()
         }
 
-        val notification = NotificationCompat.Builder(context, DAY_CHANNEL)
+        val notification = NotificationCompat.Builder(context, if (night) NIGHT_CHANNEL else DAY_CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText("触发原因：$reason")

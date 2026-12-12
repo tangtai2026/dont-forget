@@ -7,6 +7,8 @@ import dev.karasawaumi.dontforget.logic.Decision
 import dev.karasawaumi.dontforget.logic.JudgmentRules
 import dev.karasawaumi.dontforget.logic.TimeTrigger
 import dev.karasawaumi.dontforget.logic.dayStart
+import dev.karasawaumi.dontforget.logic.nightStart
+import dev.karasawaumi.dontforget.logic.sleepDeadline
 import dev.karasawaumi.dontforget.logic.wakeDayStart
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -185,5 +187,133 @@ class UnlockRuleTest {
             Decision.Skip("今天不在适用星期内"),
             JudgmentRules.decideOnUnlock(dayStart + MINUTE, dayStart, enabled = true, appliesToday = false, events = emptyList()),
         )
+    }
+}
+
+/** 夜间时段的划分、睡前的判断和入睡截止的规则。时间都用构造的数值，起点是某天 0 点。 */
+class BedtimeRuleTest {
+
+    private val midnight: Long = dayStart(1_000_000_000_000L)
+    private val bedtimePrep = 22 * 60
+    private val wakeEarliest = 6 * 60
+    private val nightStart = midnight + bedtimePrep * MINUTE
+    private val deadline = midnight + 23 * 60 * MINUTE
+
+    private fun record(kind: EventKind, contextId: String, at: Long, result: String = JudgmentRules.RESULT_REMINDED) =
+        EventRecordEntity(
+            at = at,
+            kind = kind,
+            contextId = contextId,
+            contextTitle = contextId,
+            result = result,
+            reason = "测试",
+        )
+
+    private fun isNight(now: Long, events: List<EventRecordEntity> = emptyList()) =
+        JudgmentRules.isNight(now, nightStart(now, bedtimePrep), wakeEarliest, events)
+
+    private fun decide(
+        now: Long,
+        events: List<EventRecordEntity> = emptyList(),
+        deadline: Long = this.deadline,
+        enabled: Boolean = true,
+        appliesTonight: Boolean = true,
+    ) = JudgmentRules.decideBedtime(
+        now = now,
+        nightStart = nightStart,
+        deadline = deadline,
+        enabled = enabled,
+        appliesTonight = appliesTonight,
+        events = events,
+        remindReason = JudgmentRules.STILLNESS_REASON_PREFIX + "5 分钟",
+    )
+
+    @Test
+    fun `夜间时段从准备睡觉时间开始，到次日起床为止`() {
+        // 白天起床之后、当天的准备睡觉时间之前不是夜间时段。
+        val wokeToday = record(EventKind.JUDGMENT, ContextIds.WAKE, midnight + 7 * 60 * MINUTE)
+        assertEquals(false, isNight(nightStart - 1, listOf(wokeToday)))
+        assertEquals(true, isNight(nightStart, listOf(wokeToday)))
+        assertEquals(true, isNight(nightStart + MINUTE, listOf(wokeToday)))
+
+        // 第二天 2 点仍在前一天夜里开始的夜间时段内。
+        val nextNight = midnight + 24 * 60 * MINUTE
+        assertEquals(nightStart, nightStart(nextNight + 2 * 60 * MINUTE, bedtimePrep))
+        assertEquals(true, isNight(nextNight + 2 * 60 * MINUTE))
+        // 第二天的准备睡觉时间起，开始新的一段。
+        assertEquals(nextNight + bedtimePrep * MINUTE, nightStart(nextNight + bedtimePrep * MINUTE, bedtimePrep))
+    }
+
+    @Test
+    fun `起床情境触发后夜间时段结束`() {
+        val woke = record(EventKind.JUDGMENT, ContextIds.WAKE, nightStart + 7 * 60 * MINUTE)
+        assertEquals(true, isNight(nightStart + 60 * MINUTE, listOf(woke)))
+        assertEquals(false, isNight(nightStart + 7 * 60 * MINUTE, listOf(woke)))
+        // 第二天起床最早时间之前的解锁不算起床，夜间时段继续。
+        val earlyUnlock = record(EventKind.UNLOCK, ContextIds.WAKE, nightStart + 3 * 60 * MINUTE, "收到信号")
+        assertEquals(true, isNight(nightStart + 3 * 60 * MINUTE, listOf(earlyUnlock)))
+    }
+
+    @Test
+    fun `起床情境关闭时以起床最早时间之后的第一次解锁作为夜间结束`() {
+        val nextWakeEarliest = midnight + 24 * 60 * MINUTE + wakeEarliest * MINUTE
+        val unlock = record(EventKind.UNLOCK, ContextIds.WAKE, nextWakeEarliest + MINUTE, "收到信号")
+        assertEquals(false, isNight(nextWakeEarliest + MINUTE, listOf(unlock)))
+    }
+
+    @Test
+    fun `夜间时段内的解锁不结束夜间时段`() {
+        // 睡前清单提醒之后又拿起手机，这时仍然是夜间时段。
+        val usedPhoneAtNight = record(EventKind.UNLOCK, ContextIds.WAKE, nightStart + 5 * MINUTE, "收到信号")
+        assertEquals(true, isNight(nightStart + 5 * MINUTE, listOf(usedPhoneAtNight)))
+        assertEquals(nightStart, nightStart(nightStart + 5 * MINUTE, bedtimePrep))
+    }
+
+    @Test
+    fun `还没有过入睡截止时间且今晚没有提醒过时提醒`() {
+        assertEquals(Decision.Remind("手机熄屏并静置了 5 分钟"), decide(nightStart + 5 * MINUTE))
+        assertEquals(Decision.Remind("手机熄屏并静置了 5 分钟"), decide(deadline))
+    }
+
+    @Test
+    fun `过了入睡截止时间后这一轮放弃，不再提醒`() {
+        assertEquals(Decision.Skip(JudgmentRules.BEDTIME_ABANDONED), decide(deadline + 1))
+        // 即使情境已关闭，记录的原因也是入睡截止。
+        assertEquals(Decision.Skip(JudgmentRules.BEDTIME_ABANDONED), decide(deadline + 1, enabled = false))
+    }
+
+    @Test
+    fun `提醒过之后，不论有没有处理，今晚都不再提醒`() {
+        val reminded = record(EventKind.JUDGMENT, ContextIds.BEDTIME, nightStart + 5 * MINUTE)
+        assertEquals(Decision.Skip("今晚已经提醒过"), decide(nightStart + 20 * MINUTE, listOf(reminded)))
+
+        // 前一天夜里的提醒不影响今天。
+        val yesterday = record(EventKind.JUDGMENT, ContextIds.BEDTIME, nightStart - MINUTE)
+        assertEquals(Decision.Remind("手机熄屏并静置了 5 分钟"), decide(nightStart + MINUTE, listOf(yesterday)))
+    }
+
+    @Test
+    fun `睡前情境关闭或今晚不在适用星期内时不提醒`() {
+        assertEquals(Decision.Skip("情境已关闭"), decide(nightStart + MINUTE, enabled = false))
+        assertEquals(Decision.Skip("今晚不在适用星期内"), decide(nightStart + MINUTE, appliesTonight = false))
+    }
+
+    @Test
+    fun `没有身体活动权限时在准备睡觉时间提醒一次`() {
+        val fallback = JudgmentRules.decideBedtime(
+            now = nightStart,
+            nightStart = nightStart,
+            deadline = deadline,
+            enabled = true,
+            appliesTonight = true,
+            events = emptyList(),
+            remindReason = TimeTrigger.BEDTIME_FALLBACK.reason,
+        )
+        assertEquals(Decision.Remind("到达准备睡觉时间"), fallback)
+    }
+
+    @Test
+    fun `入睡截止时间与准备睡觉时间在同一天`() {
+        assertEquals(deadline, sleepDeadline(nightStart, 23 * 60))
     }
 }

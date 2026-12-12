@@ -12,8 +12,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * 信号到达时做出判断并记录。目前有到达设定时间和手机解锁两种信号，
- * 后续各票的信号（位置、熄屏等）也在这里增加处理。
+ * 信号到达时做出判断并记录。目前有到达设定时间、手机解锁、熄屏并静置三种信号，
+ * 后续各票的信号（位置、WiFi 等）也在这里增加处理。
  */
 class TriggerHandler(
     private val database: AppDatabase,
@@ -42,6 +42,56 @@ class TriggerHandler(
             } finally {
                 onDone()
             }
+        }
+    }
+
+    /** 手机熄屏并静置达到了静置防抖时长，对睡前情境做出判断。 */
+    fun onStillness(stillSince: Long, debounceMinutes: Int) {
+        scope.launch { handleBedtime(stillSince, debounceMinutes) }
+    }
+
+    private suspend fun handleBedtime(stillSince: Long, debounceMinutes: Int) {
+        val settings = database.settingsDao().getSettings() ?: SettingsEntity()
+        val now = System.currentTimeMillis()
+        val title = database.contextDao().get(ContextIds.BEDTIME)?.title ?: ContextIds.BEDTIME
+        val nightStart = nightStart(stillSince, settings.bedtimePrepMinutes)
+        val contextSetting = database.settingsDao().getContextSetting(ContextIds.BEDTIME)
+            ?: ContextSettingEntity(ContextIds.BEDTIME, ContextSettingEntity.defaultWeekDays(ContextIds.BEDTIME))
+        val decision = JudgmentRules.decideBedtime(
+            now = now,
+            nightStart = nightStart,
+            deadline = sleepDeadline(nightStart, settings.sleepDeadlineMinutes),
+            enabled = contextSetting.enabled,
+            // 睡前可以跨过 0 点，适用星期按这一轮开始的那一天算。
+            appliesTonight = contextSetting.appliesOn(dayIndexOf(nightStart)),
+            events = database.eventRecordDao().since(nightStart),
+            remindReason = JudgmentRules.STILLNESS_REASON_PREFIX + "$debounceMinutes 分钟",
+        )
+        when (decision) {
+            is Decision.Remind -> {
+                database.eventRecordDao().insert(
+                    EventRecordEntity(
+                        at = now,
+                        kind = EventKind.JUDGMENT,
+                        contextId = ContextIds.BEDTIME,
+                        contextTitle = title,
+                        result = JudgmentRules.RESULT_REMINDED,
+                        reason = decision.reason,
+                    ),
+                )
+                reminderRepository.remind(ContextIds.BEDTIME, title, decision.reason)
+            }
+
+            is Decision.Skip -> database.eventRecordDao().insert(
+                EventRecordEntity(
+                    at = now,
+                    kind = EventKind.STILLNESS,
+                    contextId = ContextIds.BEDTIME,
+                    contextTitle = title,
+                    result = "不提醒",
+                    reason = decision.reason,
+                ),
+            )
         }
     }
 
@@ -116,14 +166,29 @@ class TriggerHandler(
         val contextSetting = database.settingsDao().getContextSetting(trigger.contextId)
             ?: ContextSettingEntity(trigger.contextId, ContextSettingEntity.defaultWeekDays(trigger.contextId))
         val dayStart = dayStart(now)
-        val decision = JudgmentRules.decideAtTime(
-            trigger = trigger,
-            now = now,
-            dayStart = dayStart,
-            enabled = contextSetting.enabled,
-            appliesToday = contextSetting.appliesOn(todayIndex()),
-            events = database.eventRecordDao().since(dayStart),
-        )
+        val decision = if (trigger == TimeTrigger.BEDTIME_FALLBACK) {
+            // 没有身体活动权限时的睡前提醒。这一轮从准备睡觉时间开始，睡前可以跨过 0 点，
+            // 所以适用星期按这一轮开始的那一天算。
+            val start = nightStart(now, settings.bedtimePrepMinutes)
+            JudgmentRules.decideBedtime(
+                now = now,
+                nightStart = start,
+                deadline = sleepDeadline(start, settings.sleepDeadlineMinutes),
+                enabled = contextSetting.enabled,
+                appliesTonight = contextSetting.appliesOn(dayIndexOf(start)),
+                events = database.eventRecordDao().since(start),
+                remindReason = trigger.reason,
+            )
+        } else {
+            JudgmentRules.decideAtTime(
+                trigger = trigger,
+                now = now,
+                dayStart = dayStart,
+                enabled = contextSetting.enabled,
+                appliesToday = contextSetting.appliesOn(todayIndex()),
+                events = database.eventRecordDao().since(dayStart),
+            )
+        }
         when (decision) {
             is Decision.Remind -> {
                 log(EventKind.JUDGMENT, JudgmentRules.RESULT_REMINDED, decision.reason)

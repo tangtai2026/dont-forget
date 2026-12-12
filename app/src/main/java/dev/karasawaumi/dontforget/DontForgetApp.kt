@@ -8,6 +8,7 @@ import dev.karasawaumi.dontforget.data.PlaceRepository
 import dev.karasawaumi.dontforget.data.SettingsRepository
 import dev.karasawaumi.dontforget.delivery.AppNotifications
 import dev.karasawaumi.dontforget.delivery.ReminderRepository
+import dev.karasawaumi.dontforget.logic.BedtimeSignals
 import dev.karasawaumi.dontforget.logic.SignalService
 import dev.karasawaumi.dontforget.logic.TimeAlarmScheduler
 import dev.karasawaumi.dontforget.logic.TriggerHandler
@@ -39,7 +40,14 @@ class DontForgetApp : Application() {
         private set
 
     lateinit var placeRepository: PlaceRepository
+
+    lateinit var bedtimeSignals: BedtimeSignals
         private set
+
+    /** 身体活动权限变化后，睡前的提醒方式随之变化，重新安排闹钟。 */
+    fun onStillnessAvailabilityChanged() {
+        appScope.launch { alarmScheduler.scheduleAll(settingsRepository.currentSettings()) }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -51,6 +59,7 @@ class DontForgetApp : Application() {
         reminderRepository = ReminderRepository(database, this, appScope)
         alarmScheduler = TimeAlarmScheduler(this)
         triggerHandler = TriggerHandler(database, reminderRepository, appScope)
+        bedtimeSignals = BedtimeSignals(this, database, triggerHandler, appScope)
         checklistRepository = ChecklistRepository(database, appScope)
         checklistRepository.initialize()
         settingsRepository = SettingsRepository(database, appScope)
