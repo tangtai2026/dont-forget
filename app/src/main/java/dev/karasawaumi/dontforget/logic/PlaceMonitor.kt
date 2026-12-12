@@ -39,7 +39,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 /**
- * 根据位置维护“在家”“外出”的状态，并在离开家时提醒出门清单。
+ * 根据位置维护“在家”“外出”的状态，离开家时提醒出门清单，回到家并持续达到回家清单等待时长时提醒回家清单。
  *
  * 以家为中心注册地理围栏，离开或进入时收到事件；之后的一段时间内接着接收位置更新，
  * 读数持续达到位置防抖时长才确认发生了转移（规格文档第 4.2 节）。
@@ -182,10 +182,12 @@ class PlaceMonitor(
         val settings = settingsRepository.currentSettings()
         val debounceMs = settings.locationDebounceMinutes * 60_000L
         val minutes = settings.locationDebounceMinutes
-        val transition = t.onReading(reading, debounceMs)
+        val waitMs = settings.homeArrivalWaitMinutes * 60_000L
+        val transition = t.onReading(reading, debounceMs, waitMs)
         if (transition == null) {
-            // 读数与状态不一致，开始计时。
-            if (t.pending != null) openWindow(debounceMs) else stopWindowLocked()
+            // 读数与状态不一致，开始计时。回到家时要等到回家清单等待时长用完。
+            val holdMs = if (reading.insideHome) PlaceRules.arriveWaitMs(debounceMs, waitMs) else debounceMs
+            if (t.pending != null) openWindow(holdMs) else stopWindowLocked()
             return@withLock
         }
         stopWindowLocked()
@@ -193,14 +195,57 @@ class PlaceMonitor(
         val stateReason = when {
             transition.from == PlaceState.UNKNOWN -> "位置恢复确定：" + if (reading.insideHome) "在家" else "在家以外"
             transition.to == PlaceState.OUT -> "离开家的范围，并在家以外持续了 $minutes 分钟" + (distance?.let { "（$it）" } ?: "")
-            else -> "进入家的范围，并持续了 $minutes 分钟"
+            else -> "进入家的范围，并在家持续了 ${settings.homeArrivalWaitMinutes} 分钟"
         }
         // 先取这一轮的起点，再写入转移的记录，否则取到的是下面刚写入的记录。
-        val homeSince = database.eventRecordDao().lastPlaceState()
-            ?.takeIf { it.result == PlaceState.AT_HOME.label }
-            ?.at
+        val previous = database.eventRecordDao().lastPlaceState()
+        val homeSince = previous?.takeIf { it.result == PlaceState.AT_HOME.label }?.at
+        val outSince = previous?.takeIf { it.result == PlaceState.OUT.label }?.at
         writeState(transition.at, transition.to, stateReason)
         if (transition.leavesHome) leaveHome(transition.at, settings, distance, homeSince)
+        if (transition.arrivesHome) arriveHome(transition.at, settings, outSince)
+    }
+
+    /** 从外出回到家（规格文档第 3.2 节的 T5、第 3.3 节第 7 条）。回家清单不受时间限制。 */
+    private suspend fun arriveHome(now: Long, settings: SettingsEntity, outSince: Long?) {
+        val title = database.contextDao().get(ContextIds.ARRIVE_HOME)?.title ?: ContextIds.ARRIVE_HOME
+        val setting = database.settingsDao().getContextSetting(ContextIds.ARRIVE_HOME)
+            ?: ContextSettingEntity(ContextIds.ARRIVE_HOME, ContextSettingEntity.defaultWeekDays(ContextIds.ARRIVE_HOME))
+        val reason = PlaceRules.ARRIVE_HOME_REASON + "，并在家持续了 ${settings.homeArrivalWaitMinutes} 分钟"
+        val decision = PlaceRules.decideArriveHome(
+            now = now,
+            outSince = outSince,
+            enabled = setting.enabled,
+            appliesToday = setting.appliesOn(todayIndex()),
+            events = database.eventRecordDao().since(outSince ?: 0L),
+            reason = reason,
+        )
+        when (decision) {
+            is Decision.Remind -> {
+                database.eventRecordDao().insert(
+                    EventRecordEntity(
+                        at = now,
+                        kind = EventKind.JUDGMENT,
+                        contextId = ContextIds.ARRIVE_HOME,
+                        contextTitle = title,
+                        result = JudgmentRules.RESULT_REMINDED,
+                        reason = decision.reason,
+                    ),
+                )
+                reminderRepository.remind(ContextIds.ARRIVE_HOME, title, decision.reason)
+            }
+
+            is Decision.Skip -> database.eventRecordDao().insert(
+                EventRecordEntity(
+                    at = now,
+                    kind = EventKind.PLACE_STATE,
+                    contextId = ContextIds.ARRIVE_HOME,
+                    contextTitle = title,
+                    result = "不提醒",
+                    reason = decision.reason,
+                ),
+            )
+        }
     }
 
     private suspend fun leaveHome(now: Long, settings: SettingsEntity, distance: String?, homeSince: Long?) {

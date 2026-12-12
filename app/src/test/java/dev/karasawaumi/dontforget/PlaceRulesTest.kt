@@ -156,10 +156,10 @@ class PlaceRulesTest {
         val tracker = PlaceTracker(PlaceState.AT_HOME)
         tracker.onReading(PlaceReading(dayStart, insideHome = false), debounce)
         assertTrue(tracker.onReading(PlaceReading(dayStart + debounce, insideHome = false), debounce)!!.leavesHome)
-        // 回到家：在家的读数持续达到防抖时长。
+        // 回到家：要持续达到回家清单等待时长，这里取与位置防抖时长相同。
         tracker.onReading(PlaceReading(dayStart + 10 * MINUTE, insideHome = true), debounce)
         val home = tracker.onReading(PlaceReading(dayStart + 10 * MINUTE + debounce, insideHome = true), debounce)!!
-        assertFalse(home.leavesHome)
+        assertTrue(home.arrivesHome)
         assertEquals(PlaceState.AT_HOME, tracker.state)
         // 再次离开。
         tracker.onReading(PlaceReading(dayStart + 20 * MINUTE, insideHome = false), debounce)
@@ -242,5 +242,132 @@ class PlaceRulesTest {
         assertEquals(dayStart, PlaceRules.leaveHomeRoundStart(dayStart, homeSince = null))
         assertEquals(dayStart, PlaceRules.leaveHomeRoundStart(dayStart, homeSince = dayStart - MINUTE))
         assertEquals(dayStart + 9 * 60 * MINUTE, PlaceRules.leaveHomeRoundStart(dayStart, homeSince = dayStart + 9 * 60 * MINUTE))
+    }
+
+    // ---------- 回家清单的等待（规格文档第 3.3 节第 7 条） ----------
+
+    private val wait = 10 * MINUTE
+
+    private fun stateRecord(at: Long, result: String) =
+        EventRecordEntity(
+            at = at,
+            kind = EventKind.PLACE_STATE,
+            contextId = ContextIds.LEAVE_HOME,
+            contextTitle = "位置状态",
+            result = result,
+            reason = "测试",
+        )
+
+    private fun decideArriveHome(
+        events: List<EventRecordEntity> = emptyList(),
+        outSince: Long? = dayStart,
+        enabled: Boolean = true,
+        appliesToday: Boolean = true,
+    ) = PlaceRules.decideArriveHome(dayStart + 12 * 60 * MINUTE, outSince, enabled, appliesToday, events, PlaceRules.ARRIVE_HOME_REASON)
+
+    @Test
+    fun `外出后在家的范围之内持续达到等待时长，转为在家`() {
+        val tracker = PlaceTracker(PlaceState.OUT)
+        assertNull(tracker.onReading(PlaceReading(dayStart, insideHome = true), debounce, wait))
+        // 持续了位置防抖时长还不够。
+        assertNull(tracker.onReading(PlaceReading(dayStart + debounce, insideHome = true), debounce, wait))
+        assertEquals(PlaceState.OUT, tracker.state)
+        val transition = tracker.onReading(PlaceReading(dayStart + wait, insideHome = true), debounce, wait)
+
+        assertTrue(transition!!.arrivesHome)
+        assertFalse(transition.leavesHome)
+        assertEquals(PlaceState.AT_HOME, tracker.state)
+    }
+
+    @Test
+    fun `外出后不到等待时长就离开，本次判断作废，不转为在家`() {
+        val tracker = PlaceTracker(PlaceState.OUT)
+        tracker.onReading(PlaceReading(dayStart, insideHome = true), debounce, wait)
+        // 第 5 分钟离开家的范围：计时作废。
+        tracker.onReading(PlaceReading(dayStart + 5 * MINUTE, insideHome = false), debounce, wait)
+        assertNull(tracker.onReading(PlaceReading(dayStart + 6 * MINUTE, insideHome = true), debounce, wait))
+        // 从第 6 分钟重新开始计，到第 10 分钟时只过了 4 分钟。
+        assertNull(tracker.onReading(PlaceReading(dayStart + wait, insideHome = true), debounce, wait))
+        assertEquals(PlaceState.OUT, tracker.state)
+        // 从重新进入家的范围起满等待时长才转为在家。
+        val transition = tracker.onReading(PlaceReading(dayStart + 6 * MINUTE + wait, insideHome = true), debounce, wait)
+        assertTrue(transition!!.arrivesHome)
+    }
+
+    @Test
+    fun `离开家不到位置防抖时长就回来时，等待从头计算`() {
+        val tracker = PlaceTracker(PlaceState.OUT)
+        tracker.onReading(PlaceReading(dayStart, insideHome = true), debounce, wait)
+        // 第 3 分钟出去 1 分钟，不到位置防抖时长，没有转为外出的转移，但等待重新开始。
+        tracker.onReading(PlaceReading(dayStart + 3 * MINUTE, insideHome = false), debounce, wait)
+        tracker.onReading(PlaceReading(dayStart + 4 * MINUTE, insideHome = true), debounce, wait)
+        assertNull(tracker.onReading(PlaceReading(dayStart + wait, insideHome = true), debounce, wait))
+        assertTrue(tracker.onReading(PlaceReading(dayStart + 4 * MINUTE + wait, insideHome = true), debounce, wait)!!.arrivesHome)
+    }
+
+    @Test
+    fun `离开家时仍然只按位置防抖时长判断`() {
+        val tracker = PlaceTracker(PlaceState.AT_HOME)
+        val transition = tracker.onReading(PlaceReading(dayStart, insideHome = false), debounce, wait)
+        assertNull(transition)
+        assertTrue(tracker.onReading(PlaceReading(dayStart + debounce, insideHome = false), debounce, wait)!!.leavesHome)
+    }
+
+    @Test
+    fun `等待时长短于位置防抖时长时按位置防抖时长`() {
+        assertEquals(wait, PlaceRules.arriveWaitMs(debounce, wait))
+        assertEquals(debounce, PlaceRules.arriveWaitMs(debounce, MINUTE))
+        assertEquals(debounce, PlaceRules.arriveWaitMs(debounce, 0))
+        val tracker = PlaceTracker(PlaceState.OUT)
+        assertNull(tracker.onReading(PlaceReading(dayStart, insideHome = true), debounce, 0))
+        assertTrue(tracker.onReading(PlaceReading(dayStart + debounce, insideHome = true), debounce, 0)!!.arrivesHome)
+    }
+
+    @Test
+    fun `回到家之后再离开，能够再次提醒出门清单`() {
+        val tracker = PlaceTracker(PlaceState.OUT)
+        tracker.onReading(PlaceReading(dayStart, insideHome = true), debounce, wait)
+        tracker.onReading(PlaceReading(dayStart + wait, insideHome = true), debounce, wait)
+        tracker.onReading(PlaceReading(dayStart + 20 * MINUTE, insideHome = false), debounce, wait)
+        val again = tracker.onReading(PlaceReading(dayStart + 20 * MINUTE + debounce, insideHome = false), debounce, wait)
+
+        assertTrue(again!!.leavesHome)
+        assertEquals(PlaceState.OUT, tracker.state)
+    }
+
+    @Test
+    fun `回到家时提醒回家清单，原因是到家`() {
+        assertEquals(Decision.Remind("到家"), decideArriveHome())
+    }
+
+    @Test
+    fun `回家情境关闭或今天不在适用星期内时不提醒`() {
+        assertEquals(Decision.Skip("情境已关闭"), decideArriveHome(enabled = false))
+        assertEquals(Decision.Skip("今天不在适用星期内"), decideArriveHome(appliesToday = false))
+    }
+
+    @Test
+    fun `这一轮外出已经提醒过回家清单时不重复提醒`() {
+        // 8 点外出，12 点提醒过回家清单，13 点再次判断。
+        val events = listOf(
+            stateRecord(dayStart + 8 * 60 * MINUTE, PlaceState.OUT.label),
+            judgment(ContextIds.ARRIVE_HOME, dayStart + 12 * 60 * MINUTE),
+        )
+        assertEquals(Decision.Skip("这一轮已经提醒过"), decideArriveHome(outSince = dayStart + 8 * 60 * MINUTE, events = events))
+    }
+
+    @Test
+    fun `上一轮外出的提醒或其他情境的提醒不影响这一轮`() {
+        val events = listOf(
+            judgment(ContextIds.ARRIVE_HOME, dayStart - MINUTE),
+            judgment(ContextIds.LEAVE_HOME, dayStart + 60 * MINUTE),
+        )
+        assertEquals(Decision.Remind("到家"), decideArriveHome(events = events))
+    }
+
+    @Test
+    fun `没有记录过外出的时间时，之前的提醒也算这一轮`() {
+        val events = listOf(judgment(ContextIds.ARRIVE_HOME, dayStart + MINUTE))
+        assertEquals(Decision.Skip("这一轮已经提醒过"), decideArriveHome(events = events, outSince = null))
     }
 }

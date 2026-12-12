@@ -85,6 +85,9 @@ object JudgmentRules {
     /** 规格文档第 5.5 节的睡前保护：过了入睡截止时间，这一轮放弃。 */
     const val BEDTIME_ABANDONED = "已过入睡截止时间，本轮放弃"
 
+    /** 睡前情境要求手机在家；不在家时不提醒的原因。 */
+    const val NOT_AT_HOME = "不在家"
+
     /**
      * 夜间时段：从准备睡觉时间起，到之后的第一次起床为止（规格文档第 7.3 节）。
      * 起床之后夜间时段结束，直到下一次准备睡觉时间。
@@ -119,6 +122,7 @@ object JudgmentRules {
      * @param appliesTonight nightStart 所在的一天是否在适用星期内。睡前可以跨过 0 点，所以不用当天的适用星期
      * @param events nightStart 之后的记录
      * @param remindReason 提醒时写进判断记录和通知的触发原因
+     * @param atHome 手机现在是否在家。睡前情境要求“在家”（规格文档第 3.2 节的 T6）
      */
     fun decideBedtime(
         now: Long,
@@ -126,6 +130,7 @@ object JudgmentRules {
         deadline: Long,
         enabled: Boolean,
         appliesTonight: Boolean,
+        atHome: Boolean,
         events: List<EventRecordEntity>,
         remindReason: String,
     ): Decision {
@@ -134,6 +139,7 @@ object JudgmentRules {
         if (!appliesTonight) return Decision.Skip("今晚不在适用星期内")
         // 睡前清单提醒过就不再提醒，不论用户有没有处理它。
         if (hasRemindedSince(events, ContextIds.BEDTIME, nightStart, now)) return Decision.Skip("今晚已经提醒过")
+        if (!atHome) return Decision.Skip(NOT_AT_HOME)
         return Decision.Remind(remindReason)
     }
 

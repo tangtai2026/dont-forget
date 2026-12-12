@@ -65,6 +65,8 @@ class TriggerHandler(
             // 睡前可以跨过 0 点，适用星期按这一轮开始的那一天算。
             appliesTonight = contextSetting.appliesOn(dayIndexOf(nightStart)),
             events = database.eventRecordDao().since(nightStart),
+            // 睡前情境要求在家（规格文档第 3.2 节的 T6）。位置无法确定时不因此拦住提醒。
+            atHome = database.eventRecordDao().lastPlaceState()?.result != PlaceState.OUT.label,
             remindReason = JudgmentRules.STILLNESS_REASON_PREFIX + "$debounceMinutes 分钟",
         )
         when (decision) {
@@ -186,6 +188,7 @@ class TriggerHandler(
                 enabled = contextSetting.enabled,
                 appliesTonight = contextSetting.appliesOn(dayIndexOf(start)),
                 events = database.eventRecordDao().since(start),
+                atHome = database.eventRecordDao().lastPlaceState()?.result != PlaceState.OUT.label,
                 remindReason = trigger.reason,
             )
         } else {

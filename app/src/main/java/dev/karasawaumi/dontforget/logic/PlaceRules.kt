@@ -97,12 +97,46 @@ object PlaceRules {
         return Decision.Remind(reason)
     }
 
+    /** 回家清单的触发原因，写进判断记录和通知。 */
+    const val ARRIVE_HOME_REASON = "到家"
+
+    /**
+     * 回家清单的判断（规格文档第 3.2 节的 T5、第 3.3 节第 7 条、第 5.4 节）。
+     * 回家清单不受时间限制，只看情境是否开启、今天是否适用，以及这一轮外出是否已经提醒过。
+     * 只依赖传入的记录，可以用构造的记录来测试。
+     *
+     * @param outSince 这一轮的起点，即最近一次状态变为“外出”的时刻。没有记录时为 null
+     * @param events 这一段时间内的全部记录
+     */
+    fun decideArriveHome(
+        now: Long,
+        outSince: Long?,
+        enabled: Boolean,
+        appliesToday: Boolean,
+        events: List<EventRecordEntity>,
+        reason: String,
+    ): Decision {
+        if (!enabled) return Decision.Skip("情境已关闭")
+        if (!appliesToday) return Decision.Skip("今天不在适用星期内")
+        if (JudgmentRules.hasRemindedSince(events, ContextIds.ARRIVE_HOME, outSince ?: Long.MIN_VALUE, now)) {
+            return Decision.Skip("这一轮已经提醒过")
+        }
+        return Decision.Remind(reason)
+    }
+
+    /**
+     * 回家判断需要手机持续位于家的范围之内的时长（规格文档第 3.3 节第 7 条）：
+     * 回家清单等待时长，并且不短于位置防抖时长。
+     */
+    fun arriveWaitMs(debounceMs: Long, homeWaitMs: Long): Long = maxOf(debounceMs, homeWaitMs)
+
     private const val EARTH_RADIUS_METERS = 6_371_000.0
 }
 
 /**
  * 位置读数的防抖（规格文档第 4.2 节）：读数与当前状态不一致时开始计时，
  * 持续达到位置防抖时长才发生转移；期间读数恢复一致就取消计时。
+ * 从外出回到家的范围之内时要持续得更久：达到回家清单等待时长才转为“在家”（规格文档第 3.3 节第 7 条）。
  * 只依赖传入的读数，可以用构造的读数来测试。
  */
 class PlaceTracker(startState: PlaceState) {
@@ -110,8 +144,17 @@ class PlaceTracker(startState: PlaceState) {
     /** 正在计时中的不一致读数：从 since 起手机一直位于 insideHome 所说的一侧。 */
     data class Pending(val insideHome: Boolean, val since: Long)
 
-    /** 一次发生的转移。leavesHome 为 true 表示是从在家变为外出，需要判断出门清单。 */
-    data class Transition(val at: Long, val from: PlaceState, val to: PlaceState, val leavesHome: Boolean)
+    /**
+     * 一次发生的转移。leavesHome 为 true 表示是从在家变为外出，需要判断出门清单；
+     * arrivesHome 为 true 表示是从外出变为在家，需要判断回家清单。
+     */
+    data class Transition(
+        val at: Long,
+        val from: PlaceState,
+        val to: PlaceState,
+        val leavesHome: Boolean,
+        val arrivesHome: Boolean = false,
+    )
 
     var state: PlaceState = startState
         private set
@@ -119,25 +162,37 @@ class PlaceTracker(startState: PlaceState) {
     var pending: Pending? = null
         private set
 
-    /** 处理一次读数。没有发生转移时返回 null。 */
-    fun onReading(reading: PlaceReading, debounceMs: Long): Transition? {
+    /**
+     * 处理一次读数。没有发生转移时返回 null。
+     *
+     * @param debounceMs 位置防抖时长
+     * @param arriveWaitMs 回家清单等待时长。读数位于家的范围之内时，要持续达到它与位置防抖时长中较长的一个才转移
+     */
+    fun onReading(reading: PlaceReading, debounceMs: Long, arriveWaitMs: Long = debounceMs): Transition? {
         if (agreesWith(state, reading.insideHome)) {
             pending = null
             return null
         }
+        val holdMs = if (reading.insideHome) PlaceRules.arriveWaitMs(debounceMs, arriveWaitMs) else debounceMs
         val current = pending
         if (current == null || current.insideHome != reading.insideHome) {
             pending = Pending(reading.insideHome, reading.at)
-            // 防抖时长为零时不需要等之后的读数。
-            if (debounceMs > 0) return null
+            // 时长为零时不需要等之后的读数。
+            if (holdMs > 0) return null
         }
-        // 读数的时刻必须达到计时起点加防抖时长，只有经过的时间不够。
-        if (reading.at - pending!!.since < debounceMs) return null
+        // 读数的时刻必须达到计时起点加需要持续的时长，只有经过的时间不够。
+        if (reading.at - pending!!.since < holdMs) return null
         pending = null
-        val to = if (reading.insideHome) PlaceState.AT_HOME else PlaceState.OUT
         val from = state
+        val to = if (reading.insideHome) PlaceState.AT_HOME else PlaceState.OUT
         state = to
-        return Transition(reading.at, from, to, leavesHome = from == PlaceState.AT_HOME && to == PlaceState.OUT)
+        return Transition(
+            reading.at,
+            from,
+            to,
+            leavesHome = from == PlaceState.AT_HOME && to == PlaceState.OUT,
+            arrivesHome = from == PlaceState.OUT && to == PlaceState.AT_HOME,
+        )
     }
 
     private fun agreesWith(state: PlaceState, insideHome: Boolean): Boolean = when (state) {

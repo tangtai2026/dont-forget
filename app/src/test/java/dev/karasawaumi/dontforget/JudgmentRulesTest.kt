@@ -218,12 +218,14 @@ class BedtimeRuleTest {
         deadline: Long = this.deadline,
         enabled: Boolean = true,
         appliesTonight: Boolean = true,
+        atHome: Boolean = true,
     ) = JudgmentRules.decideBedtime(
         now = now,
         nightStart = nightStart,
         deadline = deadline,
         enabled = enabled,
         appliesTonight = appliesTonight,
+        atHome = atHome,
         events = events,
         remindReason = JudgmentRules.STILLNESS_REASON_PREFIX + "5 分钟",
     )
@@ -306,10 +308,21 @@ class BedtimeRuleTest {
             deadline = deadline,
             enabled = true,
             appliesTonight = true,
+            atHome = true,
             events = emptyList(),
             remindReason = TimeTrigger.BEDTIME_FALLBACK.reason,
         )
         assertEquals(Decision.Remind("到达准备睡觉时间"), fallback)
+    }
+
+    @Test
+    fun `手机不在家时不提醒睡前清单`() {
+        assertEquals(Decision.Skip(JudgmentRules.NOT_AT_HOME), decide(nightStart + 5 * MINUTE, atHome = false))
+        // 情境关闭时的原因仍然是情境已关闭。
+        assertEquals(Decision.Skip("情境已关闭"), decide(nightStart + MINUTE, enabled = false, atHome = false))
+        // 这一轮已经提醒过之后又外出，原因仍然是已经提醒过。
+        val reminded = record(EventKind.JUDGMENT, ContextIds.BEDTIME, nightStart + 5 * MINUTE)
+        assertEquals(Decision.Skip("今晚已经提醒过"), decide(nightStart + 20 * MINUTE, listOf(reminded), atHome = false))
     }
 
     @Test
