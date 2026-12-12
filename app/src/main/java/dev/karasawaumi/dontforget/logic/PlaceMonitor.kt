@@ -39,10 +39,11 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 /**
- * 根据位置维护“在家”“外出”的状态，离开家时提醒出门清单，回到家并持续达到回家清单等待时长时提醒回家清单。
+ * 根据位置维护“在家”“外出”“在公司”的状态。离开家时提醒出门清单，回到家并持续达到回家清单等待时长时提醒回家清单，
+ * 到达公司时提醒到公司清单，离开公司时提醒下班清单（规格文档第 3.2 节的 T2 到 T5）。
  *
- * 以家为中心注册地理围栏，离开或进入时收到事件；之后的一段时间内接着接收位置更新，
- * 读数持续达到位置防抖时长才确认发生了转移（规格文档第 4.2 节）。
+ * 以家和公司为中心注册地理围栏，离开或进入时收到事件；之后的一段时间内接着接收位置更新，
+ * 读数持续达到位置防抖时长才确认发生了转移（规格文档第 4.2 节）。公司还没有记录位置时只判断家。
  * 应用启动时先做一次起点判断，只确定状态，不触发清单。
  * 计时中的读数只保存在内存里，进程被结束后由下一次起点判断重新确定状态。
  */
@@ -91,7 +92,7 @@ class PlaceMonitor(
                     mutex.withLock { tracker = null }
                 } else {
                     // 注册地理围栏单独进行，不耽误确定状态。
-                    scope.launch { registerGeofence(home) }
+                    scope.launch { registerGeofence(home, places[PlaceIds.OFFICE]) }
                     // 之前因为不知道家的位置而无法确定状态时，现在重新确定。
                     mutex.withLock { if (tracker?.state == PlaceState.UNKNOWN) determineStartStateLocked() }
                 }
@@ -104,7 +105,9 @@ class PlaceMonitor(
         if (!started) return
         scope.launch {
             val home = placeRepository.get(PlaceIds.HOME)
-            if (home.lat != null && home.lon != null) scope.launch { registerGeofence(home) }
+            if (home.lat != null && home.lon != null) {
+                scope.launch { registerGeofence(home, placeRepository.get(PlaceIds.OFFICE)) }
+            }
             mutex.withLock { if (tracker?.state == PlaceState.UNKNOWN) determineStartStateLocked() }
         }
     }
@@ -122,18 +125,19 @@ class PlaceMonitor(
     /** 调用方必须已经持有 mutex。 */
     private suspend fun determineStartStateLocked() {
         val home = placeRepository.get(PlaceIds.HOME)
-        val insideHome = if (home.lat == null || home.lon == null) {
-            null
-        } else {
-            val location = try {
-                freshLocation(REQUEST_TIMEOUT_MS)
-            } catch (_: SecurityException) {
-                null
-            }
-            location?.let { lastDistanceMeters = PlaceRules.distanceMeters(it.latitude, it.longitude, home.lat, home.lon) }
-            location?.let { PlaceRules.isInside(it.latitude, it.longitude, home.lat, home.lon, home.radiusMeters) }
+        if (home.lat == null || home.lon == null) {
+            tracker = PlaceTracker(PlaceState.UNKNOWN)
+            stopWindowLocked()
+            if (polling) requestUpdates(POLL_INTERVAL_MS)
+            return
         }
-        val state = PlaceRules.initialState(insideHome)
+        val location = try {
+            freshLocation(REQUEST_TIMEOUT_MS)
+        } catch (_: SecurityException) {
+            null
+        }
+        val reading = location?.let { readingOf(it.time, it.latitude, it.longitude) }
+        val state = PlaceRules.initialState(reading?.insideHome, reading?.insideOffice)
         tracker = PlaceTracker(state)
         stopWindowLocked()
         if (polling) requestUpdates(POLL_INTERVAL_MS)
@@ -142,11 +146,28 @@ class PlaceMonitor(
         writeState(
             at = System.currentTimeMillis(),
             state = state,
-            reason = "应用启动时根据当前位置确定：" + when (insideHome) {
-                true -> "在家"
-                false -> "在家以外"
-                null -> "无法确定位置"
+            reason = "应用启动时根据当前位置确定：" + when (state) {
+                PlaceState.AT_HOME -> "在家"
+                PlaceState.AT_OFFICE -> "在公司"
+                PlaceState.OUT -> "在家和公司以外"
+                PlaceState.UNKNOWN -> "无法确定位置"
             },
+        )
+    }
+
+    /** 把一次定位换算成读数。公司还没有记录位置时，视为不在公司的范围之内。同时记下与家的距离。 */
+    private suspend fun readingOf(at: Long, latitude: Double, longitude: Double): PlaceReading {
+        val home = placeRepository.get(PlaceIds.HOME)
+        val office = placeRepository.get(PlaceIds.OFFICE)
+        lastDistanceMeters = if (home.lat != null && home.lon != null) {
+            PlaceRules.distanceMeters(latitude, longitude, home.lat, home.lon)
+        } else {
+            null
+        }
+        return PlaceReading(
+            at = at,
+            insideHome = PlaceRules.isInside(latitude, longitude, home.lat, home.lon, home.radiusMeters) == true,
+            insideOffice = PlaceRules.isInside(latitude, longitude, office.lat, office.lon, office.radiusMeters) == true,
         )
     }
 
@@ -155,27 +176,34 @@ class PlaceMonitor(
         scope.launch {
             val now = System.currentTimeMillis()
             if (now - location.time > STALE_MS) return@launch
-            onReading { home ->
-                if (home.lat == null || home.lon == null) return@onReading null
-                val distance = PlaceRules.distanceMeters(location.latitude, location.longitude, home.lat, home.lon)
-                lastDistanceMeters = distance
-                PlaceReading(location.time, distance <= home.radiusMeters)
-            }
+            onReading { readingOf(location.time, location.latitude, location.longitude) }
         }
     }
 
-    /** 收到地理围栏事件。事件本身算作一次读数，之后由位置更新确认它持续了多久。 */
-    fun onGeofenceTransition(insideHome: Boolean) {
-        scope.launch { onReading { home -> if (home.lat == null) null else PlaceReading(System.currentTimeMillis(), insideHome) } }
+    /**
+     * 收到地理围栏事件。事件本身算作一次读数，之后由位置更新确认它持续了多久。
+     * 事件只说明一个地点的进出，另一个地点按当前状态推断：只有处于对应的状态时才认为在它的范围之内。
+     */
+    fun onGeofenceTransition(inside: Boolean, office: Boolean = false) {
+        scope.launch {
+            onReading {
+                val state = tracker?.state
+                if (office) {
+                    PlaceReading(System.currentTimeMillis(), insideHome = state == PlaceState.AT_HOME, insideOffice = inside)
+                } else {
+                    PlaceReading(System.currentTimeMillis(), insideHome = inside, insideOffice = state == PlaceState.AT_OFFICE)
+                }
+            }
+        }
     }
 
     /**
      * 处理一次读数。[locate] 收到家当前的数据，返回读数；无法得到读数时返回 null。
      */
-    private suspend fun onReading(locate: suspend (home: PlaceEntity) -> PlaceReading?) = mutex.withLock {
+    private suspend fun onReading(locate: suspend () -> PlaceReading?) = mutex.withLock {
         val t = tracker ?: return@withLock
         val reading = try {
-            locate(placeRepository.get(PlaceIds.HOME))
+            locate()
         } catch (_: SecurityException) {
             null
         } ?: return@withLock
@@ -193,9 +221,17 @@ class PlaceMonitor(
         stopWindowLocked()
         val distance = lastDistanceMeters?.let { PlaceRules.distanceText(it) }
         val stateReason = when {
-            transition.from == PlaceState.UNKNOWN -> "位置恢复确定：" + if (reading.insideHome) "在家" else "在家以外"
-            transition.to == PlaceState.OUT -> "离开家的范围，并在家以外持续了 $minutes 分钟" + (distance?.let { "（$it）" } ?: "")
-            else -> "进入家的范围，并在家持续了 ${settings.homeArrivalWaitMinutes} 分钟"
+            transition.from == PlaceState.UNKNOWN -> "位置恢复确定：" + when (transition.to) {
+                PlaceState.AT_HOME -> "在家"
+                PlaceState.AT_OFFICE -> "在公司"
+                else -> "在家和公司以外"
+            }
+            transition.to == PlaceState.OUT -> when (transition.from) {
+                PlaceState.AT_HOME -> "离开家的范围，并在家以外持续了 $minutes 分钟" + (distance?.let { "（$it）" } ?: "")
+                else -> "离开公司的范围，并在公司的范围之外持续了 $minutes 分钟"
+            }
+            transition.to == PlaceState.AT_HOME -> "进入家的范围，并在家持续了 ${settings.homeArrivalWaitMinutes} 分钟"
+            else -> "进入公司的范围，并在公司的范围之内持续了 $minutes 分钟"
         }
         // 先取这一轮的起点，再写入转移的记录，否则取到的是下面刚写入的记录。
         val previous = database.eventRecordDao().lastPlaceState()
@@ -204,6 +240,76 @@ class PlaceMonitor(
         writeState(transition.at, transition.to, stateReason)
         if (transition.leavesHome) leaveHome(transition.at, settings, distance, homeSince)
         if (transition.arrivesHome) arriveHome(transition.at, settings, outSince)
+        if (transition.arrivesOffice) arriveOffice(transition.at, settings, outSince)
+        if (transition.leavesOffice) leaveOffice(transition.at, settings)
+    }
+
+    /** 从外出到达公司（规格文档第 3.2 节的 T3）。到公司清单没有兜底，也不受时间限制。 */
+    private suspend fun arriveOffice(now: Long, settings: SettingsEntity, outSince: Long?) {
+        val title = database.contextDao().get(ContextIds.ARRIVE_OFFICE)?.title ?: ContextIds.ARRIVE_OFFICE
+        val setting = database.settingsDao().getContextSetting(ContextIds.ARRIVE_OFFICE)
+            ?: ContextSettingEntity(ContextIds.ARRIVE_OFFICE, ContextSettingEntity.defaultWeekDays(ContextIds.ARRIVE_OFFICE))
+        val minutes = settings.locationDebounceMinutes
+        val reason = PlaceRules.ARRIVE_OFFICE_REASON + "，并在公司的范围之内持续了 $minutes 分钟"
+        val decision = PlaceRules.decideArriveOffice(
+            now = now,
+            outSince = outSince,
+            enabled = setting.enabled,
+            appliesToday = setting.appliesOn(todayIndex()),
+            events = database.eventRecordDao().since(outSince ?: 0L),
+            reason = reason,
+        )
+        when (decision) {
+            is Decision.Remind -> {
+                database.eventRecordDao().insert(
+                    EventRecordEntity(
+                        at = now,
+                        kind = EventKind.JUDGMENT,
+                        contextId = ContextIds.ARRIVE_OFFICE,
+                        contextTitle = title,
+                        result = JudgmentRules.RESULT_REMINDED,
+                        reason = decision.reason,
+                    ),
+                )
+                reminderRepository.remind(ContextIds.ARRIVE_OFFICE, title, decision.reason)
+            }
+
+            is Decision.Skip -> writeSkip(now, ContextIds.ARRIVE_OFFICE, title, decision.reason)
+        }
+    }
+
+    /** 离开公司（规格文档第 3.2 节的 T4、第 3.3 节第 6 条）。午休时段内离开不提醒下班清单。 */
+    private suspend fun leaveOffice(now: Long, settings: SettingsEntity) {
+        val title = database.contextDao().get(ContextIds.LEAVE_OFFICE)?.title ?: ContextIds.LEAVE_OFFICE
+        val setting = database.settingsDao().getContextSetting(ContextIds.LEAVE_OFFICE)
+            ?: ContextSettingEntity(ContextIds.LEAVE_OFFICE, ContextSettingEntity.defaultWeekDays(ContextIds.LEAVE_OFFICE))
+        val minutes = settings.locationDebounceMinutes
+        val decision = PlaceRules.decideLeaveOffice(
+            now = now,
+            dayStart = dayStart(now),
+            inLunch = PlaceRules.isLunchTime(minutesOfDay(now), settings.lunchStartMinutes, settings.lunchEndMinutes),
+            enabled = setting.enabled,
+            appliesToday = setting.appliesOn(todayIndex()),
+            events = database.eventRecordDao().since(dayStart(now)),
+            reason = PlaceRules.LEAVE_OFFICE_REASON + "，离开公司的范围，并在公司的范围之外持续了 $minutes 分钟",
+        )
+        when (decision) {
+            is Decision.Remind -> {
+                database.eventRecordDao().insert(
+                    EventRecordEntity(
+                        at = now,
+                        kind = EventKind.JUDGMENT,
+                        contextId = ContextIds.LEAVE_OFFICE,
+                        contextTitle = title,
+                        result = JudgmentRules.RESULT_REMINDED,
+                        reason = decision.reason,
+                    ),
+                )
+                reminderRepository.remind(ContextIds.LEAVE_OFFICE, title, decision.reason)
+            }
+
+            is Decision.Skip -> writeSkip(now, ContextIds.LEAVE_OFFICE, title, decision.reason)
+        }
     }
 
     /** 从外出回到家（规格文档第 3.2 节的 T5、第 3.3 节第 7 条）。回家清单不受时间限制。 */
@@ -278,16 +384,17 @@ class PlaceMonitor(
                 reminderRepository.remind(ContextIds.LEAVE_HOME, title, decision.reason)
             }
 
-            is Decision.Skip -> writeSkip(now, title, decision.reason)
+            is Decision.Skip -> writeSkip(now, ContextIds.LEAVE_HOME, title, decision.reason)
         }
     }
 
-    private suspend fun writeSkip(at: Long, title: String, reason: String) {
+    /** 记录一次不提醒的判断。 */
+    private suspend fun writeSkip(at: Long, contextId: String, title: String, reason: String) {
         database.eventRecordDao().insert(
             EventRecordEntity(
                 at = at,
                 kind = EventKind.PLACE_STATE,
-                contextId = ContextIds.LEAVE_HOME,
+                contextId = contextId,
                 contextTitle = title,
                 result = "不提醒",
                 reason = reason,
@@ -310,22 +417,27 @@ class PlaceMonitor(
 
     // ---------- 地理围栏和位置更新 ----------
 
-    /** 以家为中心注册地理围栏。无法注册时改为一直接收低频率的位置更新。 */
-    private suspend fun registerGeofence(home: PlaceEntity) {
+    /**
+     * 以家和公司为中心注册地理围栏。无法注册时改为一直接收低频率的位置更新。
+     * 公司还没有记录位置时只注册家的围栏。
+     */
+    private suspend fun registerGeofence(home: PlaceEntity, office: PlaceEntity?) {
         if (geofenceUnavailable) {
             startPolling()
             return
         }
         if (!hasForegroundLocationPermission(context)) return
         val pending = geofenceIntent()
-        val geofence = Geofence.Builder()
-            .setRequestId(GEOFENCE_ID)
-            .setCircularRegion(home.lat!!, home.lon!!, home.radiusMeters.toFloat())
+        fun geofence(id: String, place: PlaceEntity) = Geofence.Builder()
+            .setRequestId(id)
+            .setCircularRegion(place.lat!!, place.lon!!, place.radiusMeters.toFloat())
             .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
             // 必须写明有效期，否则 Android 14 及以上不接受没有有效期的围栏。重启后围栏会消失，应用启动时重新注册。
             .setExpirationDuration(TimeUnit.DAYS.toMillis(30))
             .build()
-        val request = GeofencingRequest.Builder().setInitialTrigger(0).addGeofence(geofence).build()
+        val builder = GeofencingRequest.Builder().setInitialTrigger(0).addGeofence(geofence(GEOFENCE_HOME, home))
+        if (office != null && office.lat != null && office.lon != null) builder.addGeofence(geofence(GEOFENCE_OFFICE, office))
+        val request = builder.build()
         // 设备上没有可用的定位服务时这个请求可能一直没有结果，所以最多等这么久。
         val ok = withTimeoutOrNull(GEOFENCE_TIMEOUT_MS) {
             suspendCancellableCoroutine { continuation ->
@@ -442,8 +554,10 @@ class PlaceMonitor(
         android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE,
     )
 
-    private companion object {
-        const val GEOFENCE_ID = "home"
+    companion object {
+        /** 家和公司的地理围栏的编号，事件里用它区分是哪个地点。 */
+        const val GEOFENCE_HOME = "home"
+        const val GEOFENCE_OFFICE = "office"
         const val REQUEST_GEOFENCE = 3001
 
         /** 等待注册地理围栏的时间。 */
@@ -468,7 +582,7 @@ class PlaceMonitor(
     }
 }
 
-/** 收到进入或离开家的范围的事件。 */
+/** 收到进入或离开家、公司的范围的事件。 */
 class GeofenceReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val event = try {
@@ -477,9 +591,14 @@ class GeofenceReceiver : BroadcastReceiver() {
             null
         } ?: return
         if (event.hasError()) return
-        when (event.geofenceTransition) {
-            Geofence.GEOFENCE_TRANSITION_ENTER -> (context.applicationContext as dev.karasawaumi.dontforget.DontForgetApp).placeMonitor.onGeofenceTransition(true)
-            Geofence.GEOFENCE_TRANSITION_EXIT -> (context.applicationContext as dev.karasawaumi.dontforget.DontForgetApp).placeMonitor.onGeofenceTransition(false)
+        val inside = when (event.geofenceTransition) {
+            Geofence.GEOFENCE_TRANSITION_ENTER -> true
+            Geofence.GEOFENCE_TRANSITION_EXIT -> false
+            else -> return
+        }
+        val monitor = (context.applicationContext as dev.karasawaumi.dontforget.DontForgetApp).placeMonitor
+        event.triggeringGeofences?.forEach { geofence ->
+            monitor.onGeofenceTransition(inside, office = geofence.requestId == PlaceMonitor.GEOFENCE_OFFICE)
         }
     }
 }

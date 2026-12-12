@@ -8,16 +8,20 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** 与家的位置相比，手机现在所处的状态（规格文档第 3.1 节）。“在公司”和“睡眠中”由后续的票加入。 */
+/** 与家和公司的位置相比，手机现在所处的状态（规格文档第 3.1 节）。“睡眠中”由后续的票加入。 */
 enum class PlaceState(val label: String) {
     /** 无法确定位置。这时不触发任何清单，等待下一次转移。 */
     UNKNOWN("位置未知"),
     AT_HOME("在家"),
     OUT("外出"),
+    AT_OFFICE("在公司"),
 }
 
-/** 一次位置读数：at 时刻手机是否位于家的范围之内。 */
-data class PlaceReading(val at: Long, val insideHome: Boolean)
+/**
+ * 一次位置读数：at 时刻手机是否位于家、公司的范围之内。
+ * 公司还没有记录位置时，insideOffice 为 false。
+ */
+data class PlaceReading(val at: Long, val insideHome: Boolean, val insideOffice: Boolean = false)
 
 object PlaceRules {
 
@@ -26,14 +30,23 @@ object PlaceRules {
 
     /**
      * 起点判断（规格文档第 3.3 节第 1 条）：应用启动或手机重启后，根据当前位置确定状态。
-     * 只确定状态，不触发任何清单。
+     * 只确定状态，不触发任何清单。家的范围和公司的范围重叠时算在家。
      *
      * @param insideHome 当前位置在家的范围之内时为 true，之外为 false，无法确定时为 null
+     * @param insideOffice 当前位置在公司的范围之内时为 true，之外或公司没有记录位置时为 false
      */
-    fun initialState(insideHome: Boolean?): PlaceState = when (insideHome) {
-        true -> PlaceState.AT_HOME
-        false -> PlaceState.OUT
-        null -> PlaceState.UNKNOWN
+    fun initialState(insideHome: Boolean?, insideOffice: Boolean? = null): PlaceState = when {
+        insideHome == null -> PlaceState.UNKNOWN
+        insideHome -> PlaceState.AT_HOME
+        insideOffice == true -> PlaceState.AT_OFFICE
+        else -> PlaceState.OUT
+    }
+
+    /** 读数所说的位置对应的状态。 */
+    internal fun stateOf(reading: PlaceReading): PlaceState = when {
+        reading.insideHome -> PlaceState.AT_HOME
+        reading.insideOffice -> PlaceState.AT_OFFICE
+        else -> PlaceState.OUT
     }
 
     /** 地球上两点的距离，单位是米。 */
@@ -130,6 +143,109 @@ object PlaceRules {
      */
     fun arriveWaitMs(debounceMs: Long, homeWaitMs: Long): Long = maxOf(debounceMs, homeWaitMs)
 
+    /** 到公司清单的触发原因，写进判断记录和通知。 */
+    const val ARRIVE_OFFICE_REASON = "到公司"
+
+    /**
+     * 到公司的判断（规格文档第 3.2 节的 T3、第 3.3 节第 5 条）。没有兜底，也不受时间限制。
+     * 只依赖传入的记录，可以用构造的记录来测试。
+     *
+     * @param outSince 这一轮外出的起点，即最近一次状态变为“外出”的时刻。没有记录时为 null
+     * @param events 这一段时间内的全部记录
+     */
+    fun decideArriveOffice(
+        now: Long,
+        outSince: Long?,
+        enabled: Boolean,
+        appliesToday: Boolean,
+        events: List<EventRecordEntity>,
+        reason: String,
+    ): Decision {
+        if (!enabled) return Decision.Skip("情境已关闭")
+        if (!appliesToday) return Decision.Skip("今天不在适用星期内")
+        if (JudgmentRules.hasRemindedSince(events, ContextIds.ARRIVE_OFFICE, outSince ?: Long.MIN_VALUE, now)) {
+            return Decision.Skip("这一轮已经提醒过")
+        }
+        return Decision.Remind(reason)
+    }
+
+    /** 下班清单的触发原因，写进判断记录和通知。 */
+    const val LEAVE_OFFICE_REASON = "下班"
+
+    /** 午休时段内离开公司时不提醒的原因（规格文档第 3.3 节第 6 条）。 */
+    const val IN_LUNCH = "午休时段内"
+
+    /**
+     * 当前时刻是否在午休时段内。start 和 end 是从 0 点起的分钟数，时段包含起点、不包含终点。
+     * 只依赖传入的数值，可以用构造的数值来测试。
+     */
+    fun isLunchTime(minuteOfDay: Int, start: Int, end: Int): Boolean = minuteOfDay in start until end
+
+    /**
+     * 下班的判断（规格文档第 3.2 节的 T4、第 3.3 节第 5、6 条、第 5.4 节）。
+     * 午休时段内离开公司不提醒；下班兜底提醒过之后，当天真正离开公司时不再重复提醒。
+     * 只依赖传入的记录，可以用构造的记录来测试。
+     *
+     * @param dayStart 当天 0 点的时间
+     * @param inLunch 当前是否在午休时段内
+     * @param events dayStart 之后的全部记录
+     */
+    fun decideLeaveOffice(
+        now: Long,
+        dayStart: Long,
+        inLunch: Boolean,
+        enabled: Boolean,
+        appliesToday: Boolean,
+        events: List<EventRecordEntity>,
+        reason: String,
+    ): Decision {
+        if (!enabled) return Decision.Skip("情境已关闭")
+        if (!appliesToday) return Decision.Skip("今天不在适用星期内")
+        if (inLunch) return Decision.Skip(IN_LUNCH)
+        if (JudgmentRules.hasRemindedSince(events, ContextIds.LEAVE_OFFICE, dayStart, now)) {
+            return Decision.Skip("今天已经提醒过")
+        }
+        return Decision.Remind(reason)
+    }
+
+    /** 下班兜底不提醒的原因：到下班兜底时间时手机已经不在公司。 */
+    const val NOT_AT_OFFICE = "不在公司"
+
+    /**
+     * 下班兜底的判断（规格文档第 5.4 节）：到下班兜底时间时仍在公司，并且当天没有提醒过下班清单，才提醒一次。
+     * 只依赖传入的记录，可以用构造的记录来测试。
+     *
+     * @param atOffice 到下班兜底时间时手机是否处于“在公司”状态
+     * @param dayStart 当天 0 点的时间
+     * @param events dayStart 之后的全部记录
+     */
+    fun decideLeaveOfficeFallback(
+        now: Long,
+        dayStart: Long,
+        atOffice: Boolean,
+        enabled: Boolean,
+        appliesToday: Boolean,
+        events: List<EventRecordEntity>,
+        reason: String,
+    ): Decision {
+        if (!atOffice) return Decision.Skip(NOT_AT_OFFICE)
+        if (!enabled) return Decision.Skip("情境已关闭")
+        if (!appliesToday) return Decision.Skip("今天不在适用星期内")
+        if (JudgmentRules.hasRemindedSince(events, ContextIds.LEAVE_OFFICE, dayStart, now)) {
+            return Decision.Skip("今天已经提醒过")
+        }
+        return Decision.Remind(reason)
+    }
+
+    /**
+     * 睡前情境要求手机在家（规格文档第 3.2 节的 T6）。
+     * 位置未知时不因此拦住提醒；在公司和外出都不算在家。
+     *
+     * @param lastStateLabel 最近一次位置状态记录的状态，没有记录时为 null
+     */
+    fun isHomeForBedtime(lastStateLabel: String?): Boolean =
+        lastStateLabel != PlaceState.OUT.label && lastStateLabel != PlaceState.AT_OFFICE.label
+
     private const val EARTH_RADIUS_METERS = 6_371_000.0
 }
 
@@ -141,12 +257,15 @@ object PlaceRules {
  */
 class PlaceTracker(startState: PlaceState) {
 
-    /** 正在计时中的不一致读数：从 since 起手机一直位于 insideHome 所说的一侧。 */
-    data class Pending(val insideHome: Boolean, val since: Long)
+    /** 正在计时中的不一致读数：从 since 起手机一直位于 insideHome、insideOffice 所说的位置。 */
+    data class Pending(val insideHome: Boolean, val since: Long, val insideOffice: Boolean = false)
 
     /**
-     * 一次发生的转移。leavesHome 为 true 表示是从在家变为外出，需要判断出门清单；
-     * arrivesHome 为 true 表示是从外出变为在家，需要判断回家清单。
+     * 一次发生的转移。leavesHome 为 true 表示是离开了家，需要判断出门清单；
+     * arrivesHome 为 true 表示是回到家，需要判断回家清单；
+     * arrivesOffice 为 true 表示是到了公司，需要判断到公司清单；
+     * leavesOffice 为 true 表示是离开了公司，需要判断下班清单。
+     * 从位置未知确定状态不算发生转移，四个标记都是 false。
      */
     data class Transition(
         val at: Long,
@@ -154,6 +273,8 @@ class PlaceTracker(startState: PlaceState) {
         val to: PlaceState,
         val leavesHome: Boolean,
         val arrivesHome: Boolean = false,
+        val arrivesOffice: Boolean = false,
+        val leavesOffice: Boolean = false,
     )
 
     var state: PlaceState = startState
@@ -169,14 +290,16 @@ class PlaceTracker(startState: PlaceState) {
      * @param arriveWaitMs 回家清单等待时长。读数位于家的范围之内时，要持续达到它与位置防抖时长中较长的一个才转移
      */
     fun onReading(reading: PlaceReading, debounceMs: Long, arriveWaitMs: Long = debounceMs): Transition? {
-        if (agreesWith(state, reading.insideHome)) {
+        val to = PlaceRules.stateOf(reading)
+        // 位置未知时任何读数都与状态不一致，稳定之后直接确定状态，不触发清单。
+        if (state != PlaceState.UNKNOWN && state == to) {
             pending = null
             return null
         }
         val holdMs = if (reading.insideHome) PlaceRules.arriveWaitMs(debounceMs, arriveWaitMs) else debounceMs
         val current = pending
-        if (current == null || current.insideHome != reading.insideHome) {
-            pending = Pending(reading.insideHome, reading.at)
+        if (current == null || current.insideHome != reading.insideHome || current.insideOffice != reading.insideOffice) {
+            pending = Pending(reading.insideHome, reading.at, reading.insideOffice)
             // 时长为零时不需要等之后的读数。
             if (holdMs > 0) return null
         }
@@ -184,20 +307,17 @@ class PlaceTracker(startState: PlaceState) {
         if (reading.at - pending!!.since < holdMs) return null
         pending = null
         val from = state
-        val to = if (reading.insideHome) PlaceState.AT_HOME else PlaceState.OUT
         state = to
+        // 从位置未知确定状态不算发生转移，不触发任何清单。
+        val known = from != PlaceState.UNKNOWN
         return Transition(
             reading.at,
             from,
             to,
-            leavesHome = from == PlaceState.AT_HOME && to == PlaceState.OUT,
-            arrivesHome = from == PlaceState.OUT && to == PlaceState.AT_HOME,
+            leavesHome = known && from == PlaceState.AT_HOME,
+            arrivesHome = known && to == PlaceState.AT_HOME,
+            arrivesOffice = known && to == PlaceState.AT_OFFICE,
+            leavesOffice = known && from == PlaceState.AT_OFFICE,
         )
-    }
-
-    private fun agreesWith(state: PlaceState, insideHome: Boolean): Boolean = when (state) {
-        PlaceState.AT_HOME -> insideHome
-        // 位置未知时任何读数都与状态不一致，稳定之后直接确定状态，不触发清单。
-        PlaceState.OUT, PlaceState.UNKNOWN -> !insideHome && state == PlaceState.OUT
     }
 }

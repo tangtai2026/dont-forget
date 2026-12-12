@@ -66,7 +66,7 @@ class TriggerHandler(
             appliesTonight = contextSetting.appliesOn(dayIndexOf(nightStart)),
             events = database.eventRecordDao().since(nightStart),
             // 睡前情境要求在家（规格文档第 3.2 节的 T6）。位置无法确定时不因此拦住提醒。
-            atHome = database.eventRecordDao().lastPlaceState()?.result != PlaceState.OUT.label,
+            atHome = PlaceRules.isHomeForBedtime(database.eventRecordDao().lastPlaceState()?.result),
             remindReason = JudgmentRules.STILLNESS_REASON_PREFIX + "$debounceMinutes 分钟",
         )
         when (decision) {
@@ -188,8 +188,19 @@ class TriggerHandler(
                 enabled = contextSetting.enabled,
                 appliesTonight = contextSetting.appliesOn(dayIndexOf(start)),
                 events = database.eventRecordDao().since(start),
-                atHome = database.eventRecordDao().lastPlaceState()?.result != PlaceState.OUT.label,
+                atHome = PlaceRules.isHomeForBedtime(database.eventRecordDao().lastPlaceState()?.result),
                 remindReason = trigger.reason,
+            )
+        } else if (trigger == TimeTrigger.LEAVE_OFFICE_FALLBACK) {
+            // 下班兜底：到时间时仍在公司才提醒；提醒之后当天真正离开公司时不再重复提醒（规格文档第 5.4 节）。
+            PlaceRules.decideLeaveOfficeFallback(
+                now = now,
+                dayStart = dayStart,
+                atOffice = database.eventRecordDao().lastPlaceState()?.result == PlaceState.AT_OFFICE.label,
+                enabled = contextSetting.enabled,
+                appliesToday = contextSetting.appliesOn(todayIndex()),
+                events = database.eventRecordDao().since(dayStart),
+                reason = trigger.reason,
             )
         } else {
             JudgmentRules.decideAtTime(

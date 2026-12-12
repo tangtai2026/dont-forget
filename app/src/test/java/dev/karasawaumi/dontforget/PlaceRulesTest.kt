@@ -48,6 +48,11 @@ class PlaceRulesTest {
     }
 
     @Test
+    fun `启动时手机在公司的范围之外，状态是外出`() {
+        assertEquals(PlaceState.OUT, PlaceRules.initialState(insideHome = false, insideOffice = false))
+    }
+
+    @Test
     fun `启动时位置无法确定，状态是位置未知`() {
         assertEquals(PlaceState.UNKNOWN, PlaceRules.initialState(insideHome = null))
     }
@@ -369,5 +374,205 @@ class PlaceRulesTest {
     fun `没有记录过外出的时间时，之前的提醒也算这一轮`() {
         val events = listOf(judgment(ContextIds.ARRIVE_HOME, dayStart + MINUTE))
         assertEquals(Decision.Skip("这一轮已经提醒过"), decideArriveHome(events = events, outSince = null))
+    }
+
+    // ---------- 公司 ----------
+
+    @Test
+    fun `启动时手机在公司的范围之内，状态是在公司`() {
+        assertEquals(PlaceState.AT_OFFICE, PlaceRules.initialState(insideHome = false, insideOffice = true))
+        // 公司还没有记录位置时，只按家的范围判断。
+        assertEquals(PlaceState.OUT, PlaceRules.initialState(insideHome = false))
+        assertEquals(PlaceState.UNKNOWN, PlaceRules.initialState(insideHome = null, insideOffice = true))
+        // 家和公司的范围重叠时算在家。
+        assertEquals(PlaceState.AT_HOME, PlaceRules.initialState(insideHome = true, insideOffice = true))
+    }
+
+    @Test
+    fun `外出时进入公司的范围并持续达到位置防抖时长，转为在公司`() {
+        val tracker = PlaceTracker(PlaceState.OUT)
+        assertNull(tracker.onReading(PlaceReading(dayStart, insideHome = false, insideOffice = true), debounce))
+        assertEquals(PlaceState.OUT, tracker.state)
+        val transition = tracker.onReading(PlaceReading(dayStart + debounce, insideHome = false, insideOffice = true), debounce)
+
+        assertTrue(transition!!.arrivesOffice)
+        assertFalse(transition.arrivesHome)
+        assertFalse(transition.leavesHome)
+        assertEquals(PlaceState.AT_OFFICE, tracker.state)
+    }
+
+    @Test
+    fun `在公司时离开公司的范围并持续达到位置防抖时长，转为外出`() {
+        val tracker = PlaceTracker(PlaceState.AT_OFFICE)
+        assertNull(tracker.onReading(PlaceReading(dayStart, insideHome = false, insideOffice = false), debounce))
+        val transition = tracker.onReading(PlaceReading(dayStart + debounce, insideHome = false, insideOffice = false), debounce)
+
+        assertTrue(transition!!.leavesOffice)
+        assertFalse(transition.arrivesHome)
+        assertEquals(PlaceState.OUT, tracker.state)
+    }
+
+    @Test
+    fun `在公司时回到家的范围要持续达到回家清单等待时长，之后算离开了公司并回到了家`() {
+        val tracker = PlaceTracker(PlaceState.AT_OFFICE)
+        val wait = 10 * MINUTE
+        assertNull(tracker.onReading(PlaceReading(dayStart, insideHome = true), debounce, wait))
+        // 只持续了位置防抖时长，还没有达到回家清单等待时长。
+        assertNull(tracker.onReading(PlaceReading(dayStart + debounce, insideHome = true), debounce, wait))
+        assertEquals(PlaceState.AT_OFFICE, tracker.state)
+        val transition = tracker.onReading(PlaceReading(dayStart + wait, insideHome = true), debounce, wait)
+
+        assertTrue(transition!!.arrivesHome)
+        assertTrue(transition.leavesOffice)
+    }
+
+    @Test
+    fun `外出时读数在家和公司之间变化时重新计时`() {
+        val tracker = PlaceTracker(PlaceState.OUT)
+        assertNull(tracker.onReading(PlaceReading(dayStart, insideHome = false, insideOffice = true), debounce))
+        assertNull(tracker.onReading(PlaceReading(dayStart + MINUTE, insideHome = true), debounce))
+        assertEquals(PlaceTracker.Pending(true, dayStart + MINUTE), tracker.pending)
+        assertNull(tracker.onReading(PlaceReading(dayStart + 2 * MINUTE, insideHome = false, insideOffice = true), debounce))
+        assertEquals(PlaceTracker.Pending(false, dayStart + 2 * MINUTE, insideOffice = true), tracker.pending)
+        // 持续的时间从最近一次变化算起，不足位置防抖时长时不发生转移。
+        assertNull(tracker.onReading(PlaceReading(dayStart + 2 * MINUTE + debounce - 1, insideHome = false, insideOffice = true), debounce))
+        assertTrue(tracker.onReading(PlaceReading(dayStart + 2 * MINUTE + debounce, insideHome = false, insideOffice = true), debounce)!!.arrivesOffice)
+    }
+
+    @Test
+    fun `在公司时进入家的范围之外并持续达到位置防抖时长，既离开了公司也离开了家`() {
+        val tracker = PlaceTracker(PlaceState.AT_HOME)
+        assertNull(tracker.onReading(PlaceReading(dayStart, insideHome = false, insideOffice = true), debounce))
+        val transition = tracker.onReading(PlaceReading(dayStart + debounce, insideHome = false, insideOffice = true), debounce)
+
+        assertTrue(transition!!.arrivesOffice)
+        assertTrue(transition.leavesHome)
+    }
+
+    private fun decideArriveOffice(
+        now: Long = dayStart + 9 * 60 * MINUTE,
+        outSince: Long? = dayStart + 8 * 60 * MINUTE,
+        enabled: Boolean = true,
+        appliesToday: Boolean = true,
+        events: List<EventRecordEntity> = emptyList(),
+    ): Decision = PlaceRules.decideArriveOffice(now, outSince, enabled, appliesToday, events, PlaceRules.ARRIVE_OFFICE_REASON)
+
+    @Test
+    fun `到达公司时提醒到公司清单，原因是到公司`() {
+        assertEquals(Decision.Remind("到公司"), decideArriveOffice())
+    }
+
+    @Test
+    fun `很晚到达公司时照常提醒，没有时间限制`() {
+        assertEquals(Decision.Remind("到公司"), decideArriveOffice(now = dayStart + 23 * 60 * MINUTE))
+    }
+
+    @Test
+    fun `到公司情境关闭或今天不在适用星期内时不提醒`() {
+        assertEquals(Decision.Skip("情境已关闭"), decideArriveOffice(enabled = false))
+        assertEquals(Decision.Skip("今天不在适用星期内"), decideArriveOffice(appliesToday = false))
+    }
+
+    @Test
+    fun `这一轮外出已经提醒过到公司时不重复提醒，再次外出后能够再次提醒`() {
+        val events = listOf(judgment(ContextIds.ARRIVE_OFFICE, dayStart + 9 * 60 * MINUTE))
+
+        assertEquals(Decision.Skip("这一轮已经提醒过"), decideArriveOffice(now = dayStart + 10 * 60 * MINUTE, events = events))
+        // 午休外出后回到公司，是新一轮外出。
+        assertEquals(Decision.Remind("到公司"), decideArriveOffice(outSince = dayStart + 13 * 60 * MINUTE, now = dayStart + 14 * 60 * MINUTE, events = events))
+    }
+
+    private fun decideLeaveOffice(
+        now: Long = dayStart + 18 * 60 * MINUTE,
+        inLunch: Boolean = false,
+        enabled: Boolean = true,
+        appliesToday: Boolean = true,
+        events: List<EventRecordEntity> = emptyList(),
+    ): Decision = PlaceRules.decideLeaveOffice(now, dayStart, inLunch, enabled, appliesToday, events, PlaceRules.LEAVE_OFFICE_REASON)
+
+    @Test
+    fun `离开公司时提醒下班清单，原因是下班`() {
+        assertEquals(Decision.Remind("下班"), decideLeaveOffice())
+    }
+
+    @Test
+    fun `午休时段内离开公司时不提醒下班清单`() {
+        assertEquals(Decision.Skip("午休时段内"), decideLeaveOffice(now = dayStart + 12 * 60 * MINUTE, inLunch = true))
+    }
+
+    @Test
+    fun `加班到很晚离开公司时照常提醒`() {
+        assertEquals(Decision.Remind("下班"), decideLeaveOffice(now = dayStart + 23 * 60 * MINUTE))
+    }
+
+    @Test
+    fun `下班情境关闭或今天不在适用星期内时不提醒`() {
+        assertEquals(Decision.Skip("情境已关闭"), decideLeaveOffice(enabled = false))
+        assertEquals(Decision.Skip("今天不在适用星期内"), decideLeaveOffice(appliesToday = false))
+    }
+
+    @Test
+    fun `下班兜底已经提醒过时，之后真正离开公司不再重复提醒`() {
+        val events = listOf(judgment(ContextIds.LEAVE_OFFICE, dayStart + 19 * 60 * MINUTE))
+
+        assertEquals(Decision.Skip("今天已经提醒过"), decideLeaveOffice(now = dayStart + 21 * 60 * MINUTE, events = events))
+    }
+
+    @Test
+    fun `午休时段的判断包含起点、不包含终点`() {
+        val start = 12 * 60
+        val end = 14 * 60
+
+        assertTrue(PlaceRules.isLunchTime(start, start, end))
+        assertTrue(PlaceRules.isLunchTime(13 * 60, start, end))
+        assertFalse(PlaceRules.isLunchTime(end, start, end))
+        assertFalse(PlaceRules.isLunchTime(11 * 60, start, end))
+    }
+
+    private fun decideFallback(
+        atOffice: Boolean = true,
+        enabled: Boolean = true,
+        appliesToday: Boolean = true,
+        events: List<EventRecordEntity> = emptyList(),
+    ): Decision = PlaceRules.decideLeaveOfficeFallback(
+        now = dayStart + 19 * 60 * MINUTE,
+        dayStart = dayStart,
+        atOffice = atOffice,
+        enabled = enabled,
+        appliesToday = appliesToday,
+        events = events,
+        reason = "到达下班兜底时间",
+    )
+
+    @Test
+    fun `到下班兜底时间时仍在公司，提醒一次`() {
+        assertEquals(Decision.Remind("到达下班兜底时间"), decideFallback())
+    }
+
+    @Test
+    fun `到下班兜底时间时已经不在公司，不提醒`() {
+        assertEquals(Decision.Skip("不在公司"), decideFallback(atOffice = false))
+    }
+
+    @Test
+    fun `下班兜底受情境开关和适用星期限制`() {
+        assertEquals(Decision.Skip("情境已关闭"), decideFallback(enabled = false))
+        assertEquals(Decision.Skip("今天不在适用星期内"), decideFallback(appliesToday = false))
+    }
+
+    @Test
+    fun `当天已经提醒过下班清单时，兜底不再提醒`() {
+        val events = listOf(judgment(ContextIds.LEAVE_OFFICE, dayStart + 17 * 60 * MINUTE))
+
+        assertEquals(Decision.Skip("今天已经提醒过"), decideFallback(events = events))
+    }
+
+    @Test
+    fun `睡前情境的在家条件：在公司和外出都不算在家，位置未知时不拦住提醒`() {
+        assertTrue(PlaceRules.isHomeForBedtime(null))
+        assertTrue(PlaceRules.isHomeForBedtime(PlaceState.UNKNOWN.label))
+        assertTrue(PlaceRules.isHomeForBedtime(PlaceState.AT_HOME.label))
+        assertFalse(PlaceRules.isHomeForBedtime(PlaceState.OUT.label))
+        assertFalse(PlaceRules.isHomeForBedtime(PlaceState.AT_OFFICE.label))
     }
 }

@@ -66,5 +66,9 @@ internal fun sleepDeadline(bedtimeNightStart: Long, sleepDeadlineMinutes: Int): 
 internal fun dayIndexOf(at: Long): Int = Calendar.getInstance().apply { timeInMillis = at }
     .let { (it.get(Calendar.DAY_OF_WEEK) + 5) % 7 }
 
+/** at 是一天中的第几分钟，与午休时段等设置的表示方式一致。 */
+internal fun minutesOfDay(at: Long): Int = Calendar.getInstance().apply { timeInMillis = at }
+    .let { it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE) }
+
 /** 今天是星期几：周一为 0，周日为 6，与 ContextSettingEntity 的适用星期对应。 */
 internal fun todayIndex(): Int = dayIndexOf(System.currentTimeMillis())
