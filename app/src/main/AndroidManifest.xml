@@ -3,6 +3,10 @@
 
     <!-- 发送清单提醒。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 在设定的时刻准确触发。拿不到时应用改用不精确的闹钟。 -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- 手机重启后恢复闹钟。 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:name=".DontForgetApp"
@@ -24,6 +28,19 @@
         <receiver
             android:name=".delivery.ReminderActionReceiver"
             android:exported="false" />
+
+        <!-- 到达设定的时刻时做出判断。 -->
+        <receiver
+            android:name=".logic.TimeAlarmReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".logic.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

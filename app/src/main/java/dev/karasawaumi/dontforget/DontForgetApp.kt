@@ -7,13 +7,16 @@ import dev.karasawaumi.dontforget.data.ChecklistRepository
 import dev.karasawaumi.dontforget.data.SettingsRepository
 import dev.karasawaumi.dontforget.delivery.AppNotifications
 import dev.karasawaumi.dontforget.delivery.ReminderRepository
+import dev.karasawaumi.dontforget.logic.TimeAlarmScheduler
+import dev.karasawaumi.dontforget.logic.TriggerHandler
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 
 class DontForgetApp : Application() {
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     lateinit var checklistRepository: ChecklistRepository
         private set
@@ -24,16 +27,32 @@ class DontForgetApp : Application() {
     lateinit var reminderRepository: ReminderRepository
         private set
 
+    lateinit var database: AppDatabase
+        private set
+
+    lateinit var alarmScheduler: TimeAlarmScheduler
+        private set
+
+    lateinit var triggerHandler: TriggerHandler
+        private set
+
     override fun onCreate() {
         super.onCreate()
         AppNotifications.createChannels(this)
-        val database = Room.databaseBuilder(this, AppDatabase::class.java, "dont-forget.db")
+        database = Room.databaseBuilder(this, AppDatabase::class.java, "dont-forget.db")
             .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
+            .addMigrations(AppDatabase.MIGRATION_4_5)
             .build()
         reminderRepository = ReminderRepository(database, this, appScope)
+        alarmScheduler = TimeAlarmScheduler(this)
+        triggerHandler = TriggerHandler(database, reminderRepository, appScope)
         checklistRepository = ChecklistRepository(database, appScope)
         checklistRepository.initialize()
         settingsRepository = SettingsRepository(database, appScope)
         settingsRepository.initialize()
+        // 应用启动和设置变化时重新安排闹钟，所以手机重启后闹钟也能恢复。
+        appScope.launch {
+            settingsRepository.observeSettings().collect { alarmScheduler.scheduleAll(it) }
+        }
     }
 }

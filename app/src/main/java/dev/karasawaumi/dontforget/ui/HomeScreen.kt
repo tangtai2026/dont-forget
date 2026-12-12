@@ -28,7 +28,11 @@ import dev.karasawaumi.dontforget.delivery.AppNotifications
 
 /** 首页：显示应用名、八个内置情境和用户新建的情境，点击情境进入它的清单。 */
 @Composable
-fun HomeScreen(onOpenChecklist: (contextId: String) -> Unit, onOpenSettings: () -> Unit) {
+fun HomeScreen(
+    onOpenChecklist: (contextId: String) -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenJudgments: () -> Unit,
+) {
     val repository = (LocalContext.current.applicationContext as DontForgetApp).checklistRepository
     val contexts by repository.observeContexts()
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -50,6 +54,7 @@ fun HomeScreen(onOpenChecklist: (contextId: String) -> Unit, onOpenSettings: () 
                     .weight(1f)
                     .padding(16.dp),
             )
+            TextButton(onClick = onOpenJudgments) { Text(text = "判断记录") }
             TextButton(onClick = onOpenSettings) { Text(text = "设置") }
         }
         if (!notificationsEnabled) {

@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.karasawaumi.dontforget.ui.ChecklistScreen
 import dev.karasawaumi.dontforget.ui.HomeScreen
+import dev.karasawaumi.dontforget.ui.JudgmentScreen
 import dev.karasawaumi.dontforget.ui.SettingsScreen
 
 class MainActivity : ComponentActivity() {
@@ -48,6 +49,8 @@ class MainActivity : ComponentActivity() {
                     }
                     // 是否显示设置页。设置页和清单页不会同时打开。
                     var showSettings by rememberSaveable { mutableStateOf(false) }
+                    // 是否显示判断记录页。
+                    var showJudgments by rememberSaveable { mutableStateOf(false) }
                     val contexts by (applicationContext as DontForgetApp).checklistRepository.observeContexts()
                         .collectAsStateWithLifecycle(initialValue = emptyList())
                     val opened = contexts.firstOrNull { it.contextId == openedContextId }
@@ -57,6 +60,7 @@ class MainActivity : ComponentActivity() {
                         LaunchedEffect(requestedContextId.value) {
                             openedContextId = requestedContextId.value
                             showSettings = false
+                            showJudgments = false
                             requestedContextId.value = null
                         }
                     }
@@ -73,9 +77,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    BackHandler(enabled = opened != null || showSettings) {
+                    BackHandler(enabled = opened != null || showSettings || showJudgments) {
                         openedContextId = null
                         showSettings = false
+                        showJudgments = false
                     }
 
                     when {
@@ -87,9 +92,12 @@ class MainActivity : ComponentActivity() {
 
                         showSettings -> SettingsScreen(onBack = { showSettings = false })
 
+                        showJudgments -> JudgmentScreen(onBack = { showJudgments = false })
+
                         else -> HomeScreen(
                             onOpenChecklist = { openedContextId = it },
                             onOpenSettings = { showSettings = true },
+                            onOpenJudgments = { showJudgments = true },
                         )
                     }
                 }

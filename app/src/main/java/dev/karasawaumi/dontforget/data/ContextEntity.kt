@@ -30,6 +30,9 @@ interface ContextDao {
     @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM context")
     suspend fun maxSortOrder(): Int
 
+    @Query("SELECT * FROM context WHERE contextId = :contextId")
+    suspend fun get(contextId: String): ContextEntity?
+
     @Query("DELETE FROM context WHERE contextId = :contextId")
     suspend fun delete(contextId: String)
 

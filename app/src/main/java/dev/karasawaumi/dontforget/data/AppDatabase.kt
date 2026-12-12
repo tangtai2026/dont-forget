@@ -9,12 +9,15 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         ChecklistItemEntity::class, SettingsEntity::class, ContextSettingEntity::class, ContextEntity::class,
         ReminderRecordEntity::class,
+        EventRecordEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun checklistItemDao(): ChecklistItemDao
+
+    abstract fun eventRecordDao(): EventRecordDao
 
     abstract fun reminderRecordDao(): ReminderRecordDao
 
@@ -79,6 +82,23 @@ abstract class AppDatabase : RoomDatabase() {
                         "`triggeredAt` INTEGER NOT NULL, " +
                         "`handledAt` INTEGER, " +
                         "`handling` TEXT)",
+                )
+            }
+        }
+
+        /** 第 5 版增加了记录表。 */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `event_record` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`at` INTEGER NOT NULL, " +
+                        "`kind` TEXT NOT NULL, " +
+                        "`contextId` TEXT NOT NULL, " +
+                        "`contextTitle` TEXT NOT NULL, " +
+                        "`result` TEXT NOT NULL, " +
+                        "`reason` TEXT NOT NULL, " +
+                        "`mark` TEXT)",
                 )
             }
         }

@@ -27,6 +27,9 @@ class SettingsRepository(
             }
         }
 
+    /** 当前生效的设置。 */
+    suspend fun currentSettings(): SettingsEntity = dao.getSettings() ?: SettingsEntity()
+
     /** 修改设置。transform 收到当前生效的设置，返回修改后的设置。 */
     fun updateSettings(transform: (SettingsEntity) -> SettingsEntity) {
         scope.launch { dao.upsert(transform(dao.getSettings() ?: SettingsEntity())) }

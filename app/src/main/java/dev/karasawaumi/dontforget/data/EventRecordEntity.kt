@@ -1,0 +1,58 @@
+package dev.karasawaumi.dontforget.data
+
+import androidx.room.Dao
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+/** 记录的种类。后续各票的信号（解锁、熄屏、位置等）会在这里增加。 */
+enum class EventKind {
+    /** 一个时间点到达了。这类记录说明当时为什么提醒或为什么不提醒。 */
+    TIME_REACHED,
+
+    /** 一次判断：认为情境发生了，并发出了提醒。 */
+    JUDGMENT,
+}
+
+/** 用户对一条判断记录的标记。 */
+enum class Mark(val label: String) {
+    CORRECT("对"),
+    WRONG("不对"),
+}
+
+/**
+ * 带时间戳的记录。所有信号和判断都写入这张表（规格文档第 12.3 节）。
+ */
+@Entity(tableName = "event_record")
+data class EventRecordEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val at: Long,
+    val kind: EventKind,
+    val contextId: String,
+    val contextTitle: String,
+    /** 判断结果或处理结果，例如“已提醒”“不提醒”。 */
+    val result: String,
+    /** 依据的原因。 */
+    val reason: String,
+    val mark: Mark? = null,
+)
+
+@Dao
+interface EventRecordDao {
+
+    @Insert
+    suspend fun insert(event: EventRecordEntity)
+
+    /** dayStart 之后的全部记录。 */
+    @Query("SELECT * FROM event_record WHERE at >= :dayStart ORDER BY at")
+    suspend fun since(dayStart: Long): List<EventRecordEntity>
+
+    /** 全部判断记录，按时间从新到旧。 */
+    @Query("SELECT * FROM event_record WHERE kind = 'JUDGMENT' ORDER BY at DESC, id DESC")
+    fun observeJudgments(): Flow<List<EventRecordEntity>>
+
+    @Query("UPDATE event_record SET mark = :mark WHERE id = :id")
+    suspend fun mark(id: Long, mark: Mark)
+}
