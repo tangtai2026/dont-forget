@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.karasawaumi.dontforget.DontForgetApp
 import dev.karasawaumi.dontforget.checklist.builtInChecklists
 import dev.karasawaumi.dontforget.data.ContextSettingEntity
+import dev.karasawaumi.dontforget.data.PlaceIds
 import dev.karasawaumi.dontforget.data.withDay
 
 /** 正在编辑的设置项。 */
@@ -55,6 +56,9 @@ fun SettingsScreen(onBack: () -> Unit) {
         // 数据还没有读出来时不显示任何值，避免把默认值当成已保存的值展示。
         val current = settings ?: return@Column
         LazyColumn {
+            item { SectionHeader("地点") }
+            item { PlaceCard(PlaceIds.HOME, "家", openEditor) }
+            item { PlaceCard(PlaceIds.OFFICE, "公司", openEditor) }
             item { SectionHeader("时间") }
             item {
                 TimeRow("起床最早时间", current.wakeEarliestMinutes, openEditor) { minutes ->

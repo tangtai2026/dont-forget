@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.room.Room
 import dev.karasawaumi.dontforget.data.AppDatabase
 import dev.karasawaumi.dontforget.data.ChecklistRepository
+import dev.karasawaumi.dontforget.data.PlaceRepository
 import dev.karasawaumi.dontforget.data.SettingsRepository
 import dev.karasawaumi.dontforget.delivery.AppNotifications
 import dev.karasawaumi.dontforget.delivery.ReminderRepository
@@ -36,12 +37,15 @@ class DontForgetApp : Application() {
     lateinit var triggerHandler: TriggerHandler
         private set
 
+    lateinit var placeRepository: PlaceRepository
+        private set
+
     override fun onCreate() {
         super.onCreate()
         AppNotifications.createChannels(this)
         database = Room.databaseBuilder(this, AppDatabase::class.java, "dont-forget.db")
             .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
-            .addMigrations(AppDatabase.MIGRATION_4_5)
+            .addMigrations(AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6)
             .build()
         reminderRepository = ReminderRepository(database, this, appScope)
         alarmScheduler = TimeAlarmScheduler(this)
@@ -50,6 +54,8 @@ class DontForgetApp : Application() {
         checklistRepository.initialize()
         settingsRepository = SettingsRepository(database, appScope)
         settingsRepository.initialize()
+        placeRepository = PlaceRepository(database, this, appScope)
+        placeRepository.initialize()
         // 应用启动和设置变化时重新安排闹钟，所以手机重启后闹钟也能恢复。
         appScope.launch {
             settingsRepository.observeSettings().collect { alarmScheduler.scheduleAll(it) }

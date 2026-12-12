@@ -10,12 +10,15 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ChecklistItemEntity::class, SettingsEntity::class, ContextSettingEntity::class, ContextEntity::class,
         ReminderRecordEntity::class,
         EventRecordEntity::class,
+        PlaceEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun checklistItemDao(): ChecklistItemDao
+
+    abstract fun placeDao(): PlaceDao
 
     abstract fun eventRecordDao(): EventRecordDao
 
@@ -99,6 +102,20 @@ abstract class AppDatabase : RoomDatabase() {
                         "`result` TEXT NOT NULL, " +
                         "`reason` TEXT NOT NULL, " +
                         "`mark` TEXT)",
+                )
+            }
+        }
+
+        /** 第 6 版增加了地点表。 */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `place` (" +
+                        "`placeId` TEXT NOT NULL, " +
+                        "`lat` REAL, " +
+                        "`lon` REAL, " +
+                        "`radiusMeters` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`placeId`))",
                 )
             }
         }

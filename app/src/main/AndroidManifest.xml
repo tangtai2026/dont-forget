@@ -5,6 +5,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 在设定的时刻准确触发。拿不到时应用改用不精确的闹钟。 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- 在设置页记录当前位置。 -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- 手机重启后恢复闹钟。 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 

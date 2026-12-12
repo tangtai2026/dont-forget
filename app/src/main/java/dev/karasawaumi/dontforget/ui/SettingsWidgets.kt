@@ -66,6 +66,9 @@ internal enum class ValueType(val max: Int, val hint: String) {
 
     /** 以秒计的时长。 */
     SECONDS(max = 60 * 60, hint = "0 到 3600 之间的整数"),
+
+    /** 地点的范围半径，单位是米。 */
+    METERS(max = 5000, hint = "10 到 5000 之间的整数"),
 }
 
 /** 请求打开一个编辑对话框：标题、数值类型、确认后的处理。 */
@@ -276,6 +279,8 @@ internal fun ValueDialog(
                     ValueType.TIME -> parseTime(text)
                     ValueType.MINUTES, ValueType.SECONDS ->
                         text.trim().toIntOrNull()?.takeIf { it in 0..type.max }
+                    ValueType.METERS ->
+                        text.trim().toIntOrNull()?.takeIf { it in 10..type.max }
                 }
                 if (value == null) showError = true else onConfirm(value)
             }) { Text(text = "确定") }
