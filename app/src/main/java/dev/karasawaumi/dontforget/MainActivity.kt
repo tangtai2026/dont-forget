@@ -1,35 +1,77 @@
 package dev.karasawaumi.dontforget
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.karasawaumi.dontforget.ui.ChecklistScreen
 import dev.karasawaumi.dontforget.ui.HomeScreen
 import dev.karasawaumi.dontforget.ui.SettingsScreen
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        /** 点击通知正文时，通知带着要打开的情境编号。 */
+        const val EXTRA_CONTEXT_ID = "contextId"
+    }
+
+    private val requestNotificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    /** 通知要求打开的情境编号，进入界面后取出一次。 */
+    private val requestedContextId = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        requestedContextId.value = intent.getStringExtra(EXTRA_CONTEXT_ID)
         setContent {
             MaterialTheme {
                 Surface {
                     // 当前打开的情境编号，为空时显示首页。
-                    var openedContextId by rememberSaveable { mutableStateOf<String?>(null) }
+                    var openedContextId by rememberSaveable {
+                        mutableStateOf(requestedContextId.value)
+                    }
                     // 是否显示设置页。设置页和清单页不会同时打开。
                     var showSettings by rememberSaveable { mutableStateOf(false) }
                     val contexts by (applicationContext as DontForgetApp).checklistRepository.observeContexts()
                         .collectAsStateWithLifecycle(initialValue = emptyList())
                     val opened = contexts.firstOrNull { it.contextId == openedContextId }
+
+                    // 应用在前台时点击通知正文，不会再创建界面，由这里打开清单。
+                    if (requestedContextId.value != null) {
+                        LaunchedEffect(requestedContextId.value) {
+                            openedContextId = requestedContextId.value
+                            showSettings = false
+                            requestedContextId.value = null
+                        }
+                    }
+
+                    // 还没有通知权限时申请一次。之后每次打开应用，首页会提示未授权。
+                    LaunchedEffect(Unit) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
 
                     BackHandler(enabled = opened != null || showSettings) {
                         openedContextId = null
@@ -53,5 +95,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        requestedContextId.value = intent.getStringExtra(EXTRA_CONTEXT_ID)
     }
 }

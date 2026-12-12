@@ -36,6 +36,7 @@ private data class Editing(
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
     val repository = (LocalContext.current.applicationContext as DontForgetApp).settingsRepository
+    val reminderRepository = (LocalContext.current.applicationContext as DontForgetApp).reminderRepository
     val settings by repository.observeSettings()
         .collectAsStateWithLifecycle(initialValue = null)
     val contextSettings by repository.observeContextSettings()
@@ -155,6 +156,11 @@ fun SettingsScreen(onBack: () -> Unit) {
                 ToggleRow("延迟投递", current.delayedDelivery) { enabled ->
                     repository.updateSettings { it.copy(delayedDelivery = enabled) }
                 }
+            }
+            item {
+                TestNotificationRow(onSend = { contextId, title ->
+                    reminderRepository.remind(contextId, title, reason = "手动测试")
+                })
             }
 
             item { SectionHeader("情境适用星期与开关") }

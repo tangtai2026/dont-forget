@@ -61,6 +61,9 @@ fun ChecklistScreen(contextId: String, title: String, onBack: () -> Unit) {
     // 是否处于编辑状态。编辑状态下点击一行不再勾选，而是显示修改和删除。
     var editing by rememberSaveable { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<ChecklistDialog?>(null) }
+    val latestRound by (LocalContext.current.applicationContext as DontForgetApp).reminderRepository
+        .observeLatestRound(contextId)
+        .collectAsStateWithLifecycle(initialValue = null)
 
     Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -71,6 +74,18 @@ fun ChecklistScreen(contextId: String, title: String, onBack: () -> Unit) {
             }
         }
         LazyColumn {
+            // 最近的一轮已经处理，并且之后没有新的提醒时，显示处理方式。
+            val handling = latestRound?.handling
+            if (handling != null) {
+                item(key = "handled") {
+                    Text(
+                        text = "本轮已处理（${handling.label}）",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
             if (items.size > RECOMMENDED_ITEM_COUNT) {
                 item(key = "trim_hint") {
                     Text(
