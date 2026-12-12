@@ -8,6 +8,7 @@ import dev.karasawaumi.dontforget.data.PlaceRepository
 import dev.karasawaumi.dontforget.data.SettingsRepository
 import dev.karasawaumi.dontforget.delivery.AppNotifications
 import dev.karasawaumi.dontforget.delivery.ReminderRepository
+import dev.karasawaumi.dontforget.logic.SignalService
 import dev.karasawaumi.dontforget.logic.TimeAlarmScheduler
 import dev.karasawaumi.dontforget.logic.TriggerHandler
 import kotlinx.coroutines.launch
@@ -60,5 +61,7 @@ class DontForgetApp : Application() {
         appScope.launch {
             settingsRepository.observeSettings().collect { alarmScheduler.scheduleAll(it) }
         }
+        // 监听解锁需要进程一直运行。
+        SignalService.start(this)
     }
 }

@@ -46,13 +46,42 @@ object JudgmentRules {
         if (!enabled) return Decision.Skip("情境已关闭")
         if (!appliesToday) return Decision.Skip("今天不在适用星期内")
         // 当天这个情境已经发生过转移，就不再提醒。
-        val happenedToday = events.any {
+        if (hasRemindedSince(events, trigger.contextId, dayStart, now)) return Decision.Skip("今天已经提醒过")
+        return Decision.Remind(trigger.reason)
+    }
+
+    /** 解锁触发起床的原因，写进判断记录和通知。 */
+    const val UNLOCK_REASON = "当日首次解锁"
+
+    /**
+     * 手机解锁时的判断：过了起床最早时间后的第一次解锁算起床（规格文档第 3.3 节第 4 条）。
+     * 只依赖传入的记录，可以用构造的记录来测试。
+     *
+     * @param dayStart 以起床最早时间为界，now 所属的这一天的起点。null 表示还没有到起床最早时间
+     * @param events 这一天之内的记录
+     */
+    fun decideOnUnlock(
+        now: Long,
+        dayStart: Long?,
+        enabled: Boolean,
+        appliesToday: Boolean,
+        events: List<EventRecordEntity>,
+    ): Decision {
+        // 0 点到起床最早时间之间的解锁不算起床。
+        if (dayStart == null) return Decision.Skip("还没有到起床最早时间")
+        if (!enabled) return Decision.Skip("情境已关闭")
+        if (!appliesToday) return Decision.Skip("今天不在适用星期内")
+        // 已经起过床，之后的解锁不再提醒。
+        if (hasRemindedSince(events, ContextIds.WAKE, dayStart, now)) return Decision.Skip("今天已经提醒过")
+        return Decision.Remind(UNLOCK_REASON)
+    }
+
+    /** dayStart 到 now 之间，这个情境是否已经提醒过。 */
+    private fun hasRemindedSince(events: List<EventRecordEntity>, contextId: String, dayStart: Long, now: Long): Boolean =
+        events.any {
             it.kind == EventKind.JUDGMENT &&
-                it.contextId == trigger.contextId &&
+                it.contextId == contextId &&
                 it.result == RESULT_REMINDED &&
                 it.at in dayStart..now
         }
-        if (happenedToday) return Decision.Skip("今天已经提醒过")
-        return Decision.Remind(trigger.reason)
-    }
 }

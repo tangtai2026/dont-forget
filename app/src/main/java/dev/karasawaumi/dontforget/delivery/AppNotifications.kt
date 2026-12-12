@@ -2,6 +2,7 @@ package dev.karasawaumi.dontforget.delivery
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.Notification
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -21,13 +22,29 @@ object AppNotifications {
     /** 白天使用的通知渠道。 */
     const val DAY_CHANNEL = "day"
 
-    /** 创建白天的通知渠道。 */
+    /** 常驻通知使用的渠道，重要性最低：不发出声音，状态栏上不显示图标。 */
+    const val LISTENER_CHANNEL = "listener"
+
+    /** 创建通知渠道。 */
     fun createChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(DAY_CHANNEL, "清单提醒", NotificationManager.IMPORTANCE_DEFAULT),
         )
+        manager.createNotificationChannel(
+            NotificationChannel(LISTENER_CHANNEL, "后台监听", NotificationManager.IMPORTANCE_MIN),
+        )
     }
+
+    /** 前台服务显示的常驻通知，说明应用正在后台监听什么。 */
+    fun listenerNotification(context: Context): Notification =
+        NotificationCompat.Builder(context, LISTENER_CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Dont Forget 正在后台监听")
+            .setContentText("监听手机解锁，用来判断起床等情境")
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .build()
 
     /** 是否允许这个应用发送通知。 */
     fun areEnabled(context: Context): Boolean = NotificationManagerCompat.from(context).areNotificationsEnabled()

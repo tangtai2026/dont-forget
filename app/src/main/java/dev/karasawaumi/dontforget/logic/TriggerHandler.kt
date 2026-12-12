@@ -1,5 +1,6 @@
 package dev.karasawaumi.dontforget.logic
 
+import dev.karasawaumi.dontforget.checklist.ContextIds
 import dev.karasawaumi.dontforget.data.AppDatabase
 import dev.karasawaumi.dontforget.data.ContextSettingEntity
 import dev.karasawaumi.dontforget.data.EventKind
@@ -11,8 +12,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * 信号到达时做出判断并记录。目前只有到达设定时间这一种信号，
- * 后续各票的信号（解锁、位置、熄屏等）也在这里增加处理。
+ * 信号到达时做出判断并记录。目前有到达设定时间和手机解锁两种信号，
+ * 后续各票的信号（位置、熄屏等）也在这里增加处理。
  */
 class TriggerHandler(
     private val database: AppDatabase,
@@ -30,6 +31,57 @@ class TriggerHandler(
             } finally {
                 onDone()
             }
+        }
+    }
+
+    /** 手机解锁了。写入记录之后，onDone 才被调用。 */
+    fun onUnlock(onDone: () -> Unit = {}) {
+        scope.launch {
+            try {
+                handleUnlock()
+            } finally {
+                onDone()
+            }
+        }
+    }
+
+    private suspend fun handleUnlock() {
+        val now = System.currentTimeMillis()
+        val settings = database.settingsDao().getSettings() ?: SettingsEntity()
+        val title = database.contextDao().get(ContextIds.WAKE)?.title ?: ContextIds.WAKE
+
+        database.eventRecordDao().insert(
+            EventRecordEntity(
+                at = now,
+                kind = EventKind.UNLOCK,
+                contextId = ContextIds.WAKE,
+                contextTitle = title,
+                result = "收到信号",
+                reason = "手机解锁",
+            ),
+        )
+
+        val contextSetting = database.settingsDao().getContextSetting(ContextIds.WAKE)
+            ?: ContextSettingEntity(ContextIds.WAKE, ContextSettingEntity.defaultWeekDays(ContextIds.WAKE))
+        val decision = JudgmentRules.decideOnUnlock(
+            now = now,
+            dayStart = wakeDayStart(now, settings.wakeEarliestMinutes),
+            enabled = contextSetting.enabled,
+            appliesToday = contextSetting.appliesOn(todayIndex()),
+            events = database.eventRecordDao().since(dayStart(now)),
+        )
+        if (decision is Decision.Remind) {
+            database.eventRecordDao().insert(
+                EventRecordEntity(
+                    at = now,
+                    kind = EventKind.JUDGMENT,
+                    contextId = ContextIds.WAKE,
+                    contextTitle = title,
+                    result = JudgmentRules.RESULT_REMINDED,
+                    reason = decision.reason,
+                ),
+            )
+            reminderRepository.remind(ContextIds.WAKE, title, decision.reason)
         }
     }
 
