@@ -33,4 +33,7 @@ interface SettingsDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(settings: List<ContextSettingEntity>)
+
+    @Query("DELETE FROM context_setting WHERE contextId = :contextId")
+    suspend fun deleteContextSetting(contextId: String)
 }

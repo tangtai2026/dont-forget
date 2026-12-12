@@ -30,3 +30,6 @@ val builtInChecklists = listOf(
     ChecklistTemplate(ContextIds.TRIP, "出远门", listOf("证件", "机票", "药品", "行李")),
     ChecklistTemplate(ContextIds.DESTINATION, "到达目的地", listOf("预约", "取票", "签到")),
 )
+
+/** 八个内置情境的编号。其余编号的情境都是用户新建的。 */
+val builtInContextIds: Set<String> = builtInChecklists.map { it.contextId }.toSet()

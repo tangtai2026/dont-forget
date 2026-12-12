@@ -6,12 +6,14 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [ChecklistItemEntity::class, SettingsEntity::class, ContextSettingEntity::class],
-    version = 2,
+    entities = [ChecklistItemEntity::class, SettingsEntity::class, ContextSettingEntity::class, ContextEntity::class],
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun checklistItemDao(): ChecklistItemDao
+
+    abstract fun contextDao(): ContextDao
 
     abstract fun settingsDao(): SettingsDao
 
@@ -42,6 +44,19 @@ abstract class AppDatabase : RoomDatabase() {
                         "`contextId` TEXT NOT NULL, " +
                         "`weekDays` INTEGER NOT NULL, " +
                         "`enabled` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`contextId`))",
+                )
+            }
+        }
+
+        /** 第 3 版增加了情境表。八个内置情境在应用启动时写入。 */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `context` (" +
+                        "`contextId` TEXT NOT NULL, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`sortOrder` INTEGER NOT NULL, " +
                         "PRIMARY KEY(`contextId`))",
                 )
             }

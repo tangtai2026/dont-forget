@@ -11,7 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import dev.karasawaumi.dontforget.checklist.builtInChecklists
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.karasawaumi.dontforget.ui.ChecklistScreen
 import dev.karasawaumi.dontforget.ui.HomeScreen
 import dev.karasawaumi.dontforget.ui.SettingsScreen
@@ -27,7 +27,9 @@ class MainActivity : ComponentActivity() {
                     var openedContextId by rememberSaveable { mutableStateOf<String?>(null) }
                     // 是否显示设置页。设置页和清单页不会同时打开。
                     var showSettings by rememberSaveable { mutableStateOf(false) }
-                    val opened = builtInChecklists.firstOrNull { it.contextId == openedContextId }
+                    val contexts by (applicationContext as DontForgetApp).checklistRepository.observeContexts()
+                        .collectAsStateWithLifecycle(initialValue = emptyList())
+                    val opened = contexts.firstOrNull { it.contextId == openedContextId }
 
                     BackHandler(enabled = opened != null || showSettings) {
                         openedContextId = null

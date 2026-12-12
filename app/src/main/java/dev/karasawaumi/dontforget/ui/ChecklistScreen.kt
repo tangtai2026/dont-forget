@@ -17,6 +17,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -31,31 +35,128 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.karasawaumi.dontforget.DontForgetApp
+import dev.karasawaumi.dontforget.checklist.builtInContextIds
 import dev.karasawaumi.dontforget.data.ChecklistItemEntity
 
-/** 清单页：显示一个情境的全部清单项，每项可以勾选和取消勾选。 */
+/** 规格文档第 6.4 节：每份清单的建议项数。超过时提示精简，不阻止继续添加。 */
+internal const val RECOMMENDED_ITEM_COUNT = 7
+
+/** 清单页上正在显示的对话框。 */
+private sealed interface ChecklistDialog {
+    data class AddItem(val contextId: String) : ChecklistDialog
+    data class RenameItem(val item: ChecklistItemEntity) : ChecklistDialog
+    data class DeleteItem(val item: ChecklistItemEntity) : ChecklistDialog
+    data class DeleteContext(val contextId: String, val title: String) : ChecklistDialog
+}
+
+/**
+ * 清单页：显示一个情境的全部清单项，每项可以勾选和取消勾选。
+ * 进入编辑状态后可以修改和删除清单项。只有用户新建的情境才有“删除情境”。
+ */
 @Composable
 fun ChecklistScreen(contextId: String, title: String, onBack: () -> Unit) {
     val repository = (LocalContext.current.applicationContext as DontForgetApp).checklistRepository
     val items by repository.observeItems(contextId)
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    // 是否处于编辑状态。编辑状态下点击一行不再勾选，而是显示修改和删除。
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<ChecklistDialog?>(null) }
 
     Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text(text = "返回") }
-            Text(text = title, style = MaterialTheme.typography.titleLarge)
+            Text(text = title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            TextButton(onClick = { editing = !editing }) {
+                Text(text = if (editing) "完成编辑" else "编辑清单")
+            }
         }
         LazyColumn {
+            if (items.size > RECOMMENDED_ITEM_COUNT) {
+                item(key = "trim_hint") {
+                    Text(
+                        text = "清单已有 ${items.size} 项，超过 ${RECOMMENDED_ITEM_COUNT} 项，建议精简。仍可继续添加。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+            }
             items(items, key = { it.id }) { item ->
-                ChecklistItemRow(
-                    item = item,
-                    onToggle = { repository.toggle(item) },
-                )
+                if (editing) {
+                    EditableItemRow(
+                        item = item,
+                        onEdit = { dialog = ChecklistDialog.RenameItem(item) },
+                        onDelete = { dialog = ChecklistDialog.DeleteItem(item) },
+                    )
+                } else {
+                    ChecklistItemRow(item = item, onToggle = { repository.toggle(item) })
+                }
+            }
+            item(key = "add_item") {
+                TextButton(
+                    onClick = { dialog = ChecklistDialog.AddItem(contextId) },
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                ) { Text(text = "新增清单项") }
+            }
+            // 内置的八个情境不能删除。
+            if (contextId !in builtInContextIds) {
+                item(key = "delete_context") {
+                    TextButton(
+                        onClick = { dialog = ChecklistDialog.DeleteContext(contextId, title) },
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    ) { Text(text = "删除情境") }
+                }
             }
         }
     }
+
+    when (val target = dialog) {
+        is ChecklistDialog.AddItem -> TextInputDialog(
+            title = "新增清单项",
+            initial = "",
+            onDismiss = { dialog = null },
+            onConfirm = { text ->
+                repository.addItem(target.contextId, text)
+                dialog = null
+            },
+        )
+
+        is ChecklistDialog.RenameItem -> TextInputDialog(
+            title = "修改清单项",
+            initial = target.item.title,
+            onDismiss = { dialog = null },
+            onConfirm = { text ->
+                repository.renameItem(target.item, text)
+                dialog = null
+            },
+        )
+
+        is ChecklistDialog.DeleteItem -> ConfirmDialog(
+            title = "删除清单项",
+            message = "确定删除「${target.item.title}」吗？",
+            onDismiss = { dialog = null },
+            onConfirm = {
+                repository.deleteItem(target.item)
+                dialog = null
+            },
+        )
+
+        is ChecklistDialog.DeleteContext -> ConfirmDialog(
+            title = "删除情境",
+            message = "确定删除「${target.title}」吗？它的清单项也会一起删除。",
+            onDismiss = { dialog = null },
+            onConfirm = {
+                repository.deleteContext(target.contextId)
+                dialog = null
+                onBack()
+            },
+        )
+
+        null -> Unit
+    }
 }
 
+/** 清单的一行，点击整行切换勾选。 */
 @Composable
 private fun ChecklistItemRow(item: ChecklistItemEntity, onToggle: () -> Unit) {
     Row(
@@ -76,5 +177,26 @@ private fun ChecklistItemRow(item: ChecklistItemEntity, onToggle: () -> Unit) {
         Checkbox(checked = item.checked, onCheckedChange = null)
         Spacer(modifier = Modifier.width(12.dp))
         Text(text = item.title, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+/** 编辑状态下的一行：名称在左，右边是修改和删除两个操作。 */
+@Composable
+private fun EditableItemRow(
+    item: ChecklistItemEntity,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+        )
+        TextButton(onClick = onEdit) { Text(text = "修改") }
+        TextButton(onClick = onDelete) { Text(text = "删除") }
     }
 }

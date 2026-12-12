@@ -1,6 +1,7 @@
 package dev.karasawaumi.dontforget.data
 
 import androidx.room.Dao
+import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Update
@@ -18,6 +19,19 @@ interface ChecklistItemDao {
     @Insert
     suspend fun insertAll(items: List<ChecklistItemEntity>)
 
+    @Insert
+    suspend fun insert(item: ChecklistItemEntity)
+
     @Update
     suspend fun update(item: ChecklistItemEntity)
+
+    @Delete
+    suspend fun delete(item: ChecklistItemEntity)
+
+    @Query("DELETE FROM checklist_item WHERE contextId = :contextId")
+    suspend fun deleteByContext(contextId: String)
+
+    /** 该情境最后一条清单项的序号，没有清单项时返回 -1。 */
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM checklist_item WHERE contextId = :contextId")
+    suspend fun maxSortOrder(contextId: String): Int
 }

@@ -13,14 +13,25 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import dev.karasawaumi.dontforget.checklist.builtInChecklists
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.karasawaumi.dontforget.DontForgetApp
 
-/** 首页：显示应用名和八个情境的名称，点击情境进入它的清单。 */
+/** 首页：显示应用名、八个内置情境和用户新建的情境，点击情境进入它的清单。 */
 @Composable
 fun HomeScreen(onOpenChecklist: (contextId: String) -> Unit, onOpenSettings: () -> Unit) {
+    val repository = (LocalContext.current.applicationContext as DontForgetApp).checklistRepository
+    val contexts by repository.observeContexts()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    var showCreate by remember { mutableStateOf(false) }
+
     Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -33,16 +44,35 @@ fun HomeScreen(onOpenChecklist: (contextId: String) -> Unit, onOpenSettings: () 
             TextButton(onClick = onOpenSettings) { Text(text = "设置") }
         }
         LazyColumn {
-            items(builtInChecklists, key = { it.contextId }) { checklist ->
+            items(contexts, key = { it.contextId }) { context ->
                 Text(
-                    text = checklist.title,
+                    text = context.title,
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onOpenChecklist(checklist.contextId) }
+                        .clickable { onOpenChecklist(context.contextId) }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 )
             }
+            item(key = "create_context") {
+                TextButton(
+                    onClick = { showCreate = true },
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                ) { Text(text = "新建情境") }
+            }
         }
+    }
+
+    // 自定义情境只能手动打开，不会被自动触发。新建后直接进入它的清单，可以接着添加清单项。
+    if (showCreate) {
+        TextInputDialog(
+            title = "新建情境",
+            initial = "",
+            onDismiss = { showCreate = false },
+            onConfirm = { title ->
+                showCreate = false
+                onOpenChecklist(repository.createContext(title))
+            },
+        )
     }
 }

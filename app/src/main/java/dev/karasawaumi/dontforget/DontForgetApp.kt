@@ -22,7 +22,7 @@ class DontForgetApp : Application() {
     override fun onCreate() {
         super.onCreate()
         val database = Room.databaseBuilder(this, AppDatabase::class.java, "dont-forget.db")
-            .addMigrations(AppDatabase.MIGRATION_1_2)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
             .build()
         checklistRepository = ChecklistRepository(database, appScope)
         checklistRepository.initialize()
