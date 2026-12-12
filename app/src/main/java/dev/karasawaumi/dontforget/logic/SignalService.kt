@@ -32,12 +32,6 @@ class SignalService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            AppNotifications.listenerNotification(this),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-        )
         // 解锁的广播由系统界面发出，不是来自系统进程，所以必须按“对外公开”注册才能收到。
         ContextCompat.registerReceiver(
             this,
@@ -56,11 +50,33 @@ class SignalService : Service() {
         )
     }
 
-    /** 进程被结束后让系统重新启动服务，重新开始监听。 */
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    /** 进程被结束后让系统重新启动服务，重新开始监听。用户授权位置权限后界面会再调用一次，这里重新应用服务类型。 */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundService()
+        (applicationContext as DontForgetApp).placeMonitor.start()
+        return START_STICKY
+    }
+
+    private fun startForegroundService() {
+        val notification = AppNotifications.listenerNotification(this)
+        // 有位置权限时同时按“位置”类型运行，这样在后台也能接收位置更新。
+        val locationType = if (hasForegroundLocationPermission(this)) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or locationType,
+            )
+        } catch (_: Exception) {
+            // 系统不允许按“位置”类型运行时（例如进程是在后台被重新启动的），只保留监听解锁和熄屏的类型。
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        }
+    }
 
     override fun onDestroy() {
         unregisterReceiver(receiver)
+        (applicationContext as DontForgetApp).placeMonitor.onServiceStopped()
         super.onDestroy()
     }
 

@@ -138,7 +138,7 @@ object JudgmentRules {
     }
 
     /** dayStart 到 now 之间，这个情境是否已经提醒过。 */
-    private fun hasRemindedSince(events: List<EventRecordEntity>, contextId: String, dayStart: Long, now: Long): Boolean =
+    internal fun hasRemindedSince(events: List<EventRecordEntity>, contextId: String, dayStart: Long, now: Long): Boolean =
         events.any {
             it.kind == EventKind.JUDGMENT &&
                 it.contextId == contextId &&

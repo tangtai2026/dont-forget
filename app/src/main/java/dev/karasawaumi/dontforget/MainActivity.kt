@@ -19,6 +19,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.karasawaumi.dontforget.logic.SignalService
+import dev.karasawaumi.dontforget.logic.hasBackgroundLocationPermission
+import dev.karasawaumi.dontforget.logic.hasForegroundLocationPermission
 import dev.karasawaumi.dontforget.ui.ChecklistScreen
 import dev.karasawaumi.dontforget.ui.HomeScreen
 import dev.karasawaumi.dontforget.ui.JudgmentScreen
@@ -39,6 +42,31 @@ class MainActivity : ComponentActivity() {
             if (granted) (applicationContext as DontForgetApp).onStillnessAvailabilityChanged()
         }
 
+    /**
+     * 用户在首页点了位置的“授权”之后申请位置权限。系统要求先有前台位置权限才能申请后台位置权限，
+     * 所以分两步：先申请精确定位和粗略定位，再申请后台位置。
+     */
+    private val requestForegroundLocation =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { onLocationPermissionResult() }
+
+    private val requestBackgroundLocation =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { onLocationPermissionResult() }
+
+    private fun requestLocationPermission() {
+        if (!hasForegroundLocationPermission(this)) {
+            requestForegroundLocation.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+            )
+        } else if (!hasBackgroundLocationPermission(this)) {
+            requestBackgroundLocation.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        }
+    }
+
+    /** 让监听服务按“位置”类型重新运行，并重新注册地理围栏。 */
+    private fun onLocationPermissionResult() {
+        SignalService.start(this)
+        (applicationContext as DontForgetApp).placeMonitor.onPermissionChanged()
+    }
     /** 通知要求打开的情境编号，进入界面后取出一次。 */
     private val requestedContextId = mutableStateOf<String?>(null)
 
@@ -107,6 +135,7 @@ class MainActivity : ComponentActivity() {
                             onRequestActivityPermission = {
                                 requestActivityPermission.launch(Manifest.permission.ACTIVITY_RECOGNITION)
                             },
+                            onRequestLocationPermission = { requestLocationPermission() },
                         )
                     }
                 }

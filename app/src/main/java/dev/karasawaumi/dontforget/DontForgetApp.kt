@@ -9,6 +9,7 @@ import dev.karasawaumi.dontforget.data.SettingsRepository
 import dev.karasawaumi.dontforget.delivery.AppNotifications
 import dev.karasawaumi.dontforget.delivery.ReminderRepository
 import dev.karasawaumi.dontforget.logic.BedtimeSignals
+import dev.karasawaumi.dontforget.logic.PlaceMonitor
 import dev.karasawaumi.dontforget.logic.SignalService
 import dev.karasawaumi.dontforget.logic.TimeAlarmScheduler
 import dev.karasawaumi.dontforget.logic.TriggerHandler
@@ -41,6 +42,9 @@ class DontForgetApp : Application() {
 
     lateinit var placeRepository: PlaceRepository
 
+    lateinit var placeMonitor: PlaceMonitor
+        private set
+
     lateinit var bedtimeSignals: BedtimeSignals
         private set
 
@@ -66,6 +70,7 @@ class DontForgetApp : Application() {
         settingsRepository.initialize()
         placeRepository = PlaceRepository(database, this, appScope)
         placeRepository.initialize()
+        placeMonitor = PlaceMonitor(this, database, placeRepository, settingsRepository, reminderRepository, appScope)
         // 应用启动和设置变化时重新安排闹钟，所以手机重启后闹钟也能恢复。
         appScope.launch {
             settingsRepository.observeSettings().collect { alarmScheduler.scheduleAll(it) }

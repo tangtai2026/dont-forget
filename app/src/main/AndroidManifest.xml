@@ -5,9 +5,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 在设定的时刻准确触发。拿不到时应用改用不精确的闹钟。 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <!-- 在设置页记录当前位置。 -->
+    <!-- 以家为中心的地理围栏，以及确认位置转移时的位置更新。 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- 用户不在应用内时判断是否离开家、回到家。没有它时出门清单改为按出门兜底时间提醒。 -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <!-- 手机重启后恢复闹钟。 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 判断手机是否静置，用来识别睡前。 -->
@@ -15,6 +17,8 @@
     <!-- 用一个前台服务在后台长期监听解锁和熄屏。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- 在后台接收位置更新，用来确认离开家或回到家持续了位置防抖时长。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
 
     <application
         android:name=".DontForgetApp"
@@ -37,11 +41,11 @@
             android:name=".delivery.ReminderActionReceiver"
             android:exported="false" />
 
-        <!-- 长期监听手机解锁和熄屏。 -->
+        <!-- 长期监听手机解锁和熄屏，并在确认位置转移期间接收位置更新。 -->
         <service
             android:name=".logic.SignalService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="location|specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Listen for the phone being unlocked or its screen turning off, to detect that the user has woken up or is going to bed" />
@@ -55,6 +59,11 @@
         <!-- 身体活动有更新。 -->
         <receiver
             android:name=".logic.ActivityUpdateReceiver"
+            android:exported="false" />
+
+        <!-- 进入或离开家的范围。 -->
+        <receiver
+            android:name=".logic.GeofenceReceiver"
             android:exported="false" />
 
         <!-- 到达设定的时刻时做出判断。 -->

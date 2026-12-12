@@ -80,5 +80,7 @@ class BootReceiver : BroadcastReceiver() {
             app.alarmScheduler.scheduleAll(app.settingsRepository.currentSettings())
             pending.finish()
         }
+        // 重启后地理围栏消失，由监听服务重新注册。系统不允许从后台启动前台服务时这次会失败，下次打开应用时会再启动。
+        SignalService.start(context)
     }
 }

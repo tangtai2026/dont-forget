@@ -26,6 +26,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.karasawaumi.dontforget.DontForgetApp
 import dev.karasawaumi.dontforget.delivery.AppNotifications
 import dev.karasawaumi.dontforget.logic.hasActivityRecognitionPermission
+import dev.karasawaumi.dontforget.logic.hasBackgroundLocationPermission
 
 /** 首页：显示应用名、八个内置情境和用户新建的情境，点击情境进入它的清单。 */
 @Composable
@@ -34,6 +35,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenJudgments: () -> Unit,
     onRequestActivityPermission: () -> Unit,
+    onRequestLocationPermission: () -> Unit,
 ) {
     val repository = (LocalContext.current.applicationContext as DontForgetApp).checklistRepository
     val contexts by repository.observeContexts()
@@ -43,9 +45,11 @@ fun HomeScreen(
     // 每次回到前台时重新检查，用户从系统设置返回后提示会跟着更新。
     var notificationsEnabled by remember { mutableStateOf(AppNotifications.areEnabled(context)) }
     var activityPermissionGranted by remember { mutableStateOf(hasActivityRecognitionPermission(context)) }
+    var backgroundLocationGranted by remember { mutableStateOf(hasBackgroundLocationPermission(context)) }
     LifecycleResumeEffect(Unit) {
         notificationsEnabled = AppNotifications.areEnabled(context)
         activityPermissionGranted = hasActivityRecognitionPermission(context)
+        backgroundLocationGranted = hasBackgroundLocationPermission(context)
         onPauseOrDispose { }
     }
 
@@ -79,6 +83,18 @@ fun HomeScreen(
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = onRequestActivityPermission) { Text(text = "授权") }
+            }
+        }
+        // 规格文档第 4.3 节：没有后台位置权限时，离开家无法判断，出门清单改为按出门兜底时间提醒。
+        if (!backgroundLocationGranted) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp)) {
+                Text(
+                    text = "没有后台位置权限，离开家时无法判断，出门清单不会自动提醒。可以开启“出门兜底”，改为在固定时间提醒。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onRequestLocationPermission) { Text(text = "授权") }
             }
         }
         LazyColumn {

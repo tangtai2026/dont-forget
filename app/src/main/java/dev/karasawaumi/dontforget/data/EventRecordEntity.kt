@@ -23,6 +23,12 @@ enum class EventKind {
 
     /** 手机熄屏并静置达到了静置防抖时长。这类记录说明当时为什么提醒或为什么不提醒。 */
     STILLNESS,
+
+    /**
+     * 位置状态改变，或者对出门做出了不提醒的判断。
+     * result 是新的状态（“在家”“外出”“位置未知”），或者是“不提醒”；reason 是依据。
+     */
+    PLACE_STATE,
 }
 
 /** 用户对一条判断记录的标记。 */
@@ -64,4 +70,8 @@ interface EventRecordDao {
 
     @Query("UPDATE event_record SET mark = :mark WHERE id = :id")
     suspend fun mark(id: Long, mark: Mark)
+
+    /** 最近一次位置状态记录，不包括“不提醒”的记录。 */
+    @Query("SELECT * FROM event_record WHERE kind = 'PLACE_STATE' AND contextTitle = '位置状态' ORDER BY at DESC, id DESC LIMIT 1")
+    suspend fun lastPlaceState(): EventRecordEntity?
 }

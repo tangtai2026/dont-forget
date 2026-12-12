@@ -166,6 +166,15 @@ class TriggerHandler(
         val contextSetting = database.settingsDao().getContextSetting(trigger.contextId)
             ?: ContextSettingEntity(trigger.contextId, ContextSettingEntity.defaultWeekDays(trigger.contextId))
         val dayStart = dayStart(now)
+        // 出门兜底与离开家的提醒算同一轮：回到过家（状态重新变为“在家”）之后，兜底时间照常提醒。
+        val homeSince = if (trigger == TimeTrigger.LEAVE_HOME_FALLBACK) {
+            database.eventRecordDao().lastPlaceState()
+                ?.takeIf { it.result == PlaceState.AT_HOME.label }
+                ?.at
+        } else {
+            null
+        }
+        val roundStart = PlaceRules.leaveHomeRoundStart(dayStart, homeSince)
         val decision = if (trigger == TimeTrigger.BEDTIME_FALLBACK) {
             // 没有身体活动权限时的睡前提醒。这一轮从准备睡觉时间开始，睡前可以跨过 0 点，
             // 所以适用星期按这一轮开始的那一天算。
@@ -186,7 +195,7 @@ class TriggerHandler(
                 dayStart = dayStart,
                 enabled = contextSetting.enabled,
                 appliesToday = contextSetting.appliesOn(todayIndex()),
-                events = database.eventRecordDao().since(dayStart),
+                events = database.eventRecordDao().since(roundStart),
             )
         }
         when (decision) {

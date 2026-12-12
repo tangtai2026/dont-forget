@@ -1,0 +1,440 @@
+package dev.karasawaumi.dontforget.logic
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Looper
+import androidx.core.location.LocationManagerCompat
+import com.google.android.gms.location.Geofence
+import com.google.android.gms.location.GeofencingEvent
+import com.google.android.gms.location.GeofencingRequest
+import com.google.android.gms.location.LocationServices
+import dev.karasawaumi.dontforget.checklist.ContextIds
+import dev.karasawaumi.dontforget.data.AppDatabase
+import dev.karasawaumi.dontforget.data.ContextSettingEntity
+import dev.karasawaumi.dontforget.data.EventKind
+import dev.karasawaumi.dontforget.data.EventRecordEntity
+import dev.karasawaumi.dontforget.data.PlaceEntity
+import dev.karasawaumi.dontforget.data.PlaceIds
+import dev.karasawaumi.dontforget.data.PlaceRepository
+import dev.karasawaumi.dontforget.data.SettingsEntity
+import dev.karasawaumi.dontforget.data.SettingsRepository
+import dev.karasawaumi.dontforget.data.appliesOn
+import dev.karasawaumi.dontforget.delivery.ReminderRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+
+/**
+ * 根据位置维护“在家”“外出”的状态，并在离开家时提醒出门清单。
+ *
+ * 以家为中心注册地理围栏，离开或进入时收到事件；之后的一段时间内接着接收位置更新，
+ * 读数持续达到位置防抖时长才确认发生了转移（规格文档第 4.2 节）。
+ * 应用启动时先做一次起点判断，只确定状态，不触发清单。
+ * 计时中的读数只保存在内存里，进程被结束后由下一次起点判断重新确定状态。
+ */
+class PlaceMonitor(
+    private val context: Context,
+    private val database: AppDatabase,
+    private val placeRepository: PlaceRepository,
+    private val settingsRepository: SettingsRepository,
+    private val reminderRepository: ReminderRepository,
+    private val scope: CoroutineScope,
+) {
+    private val manager = context.getSystemService(LocationManager::class.java)
+
+    /** 读写状态和计时都串行进行，避免两次读数同时处理。 */
+    private val mutex = Mutex()
+
+    /** 做过起点判断之后才有跟踪器，之前收到的读数一律忽略。 */
+    private var tracker: PlaceTracker? = null
+
+    private var started = false
+
+    /** 设备上无法使用地理围栏时，改为一直接收低频率的位置更新。 */
+    private var polling = false
+
+    private var geofenceUnavailable = false
+
+    private var updatesRequested = false
+
+    private var windowJob: Job? = null
+
+    /** 最近一次定位与家的距离，单位是米。 */
+    private var lastDistanceMeters: Double? = null
+
+    private val listener = LocationListener { location -> onLocation(location) }
+
+    /** 监听服务启动后调用。 */
+    fun start() {
+        if (started) return
+        started = true
+        scope.launch { determineStartState() }
+        scope.launch {
+            placeRepository.observePlaces().collect { places ->
+                val home = places[PlaceIds.HOME]
+                if (home?.lat == null || home?.lon == null) {
+                    // 还没有记录家的位置，无法判断。
+                    mutex.withLock { tracker = null }
+                } else {
+                    // 注册地理围栏单独进行，不耽误确定状态。
+                    scope.launch { registerGeofence(home) }
+                    // 之前因为不知道家的位置而无法确定状态时，现在重新确定。
+                    mutex.withLock { if (tracker?.state == PlaceState.UNKNOWN) determineStartStateLocked() }
+                }
+            }
+        }
+    }
+
+    /** 用户授权了位置权限之后调用：重新注册地理围栏，之前无法确定的状态也重新确定。 */
+    fun onPermissionChanged() {
+        if (!started) return
+        scope.launch {
+            val home = placeRepository.get(PlaceIds.HOME)
+            if (home.lat != null && home.lon != null) scope.launch { registerGeofence(home) }
+            mutex.withLock { if (tracker?.state == PlaceState.UNKNOWN) determineStartStateLocked() }
+        }
+    }
+
+    /** 监听服务已经不在运行，停止接收位置更新。 */
+    fun onServiceStopped() {
+        windowJob?.cancel()
+        windowJob = null
+        removeUpdates()
+    }
+
+    /** 起点判断（规格文档第 3.3 节第 1 条）：根据当前位置确定状态，不触发任何清单。 */
+    private suspend fun determineStartState() = mutex.withLock { determineStartStateLocked() }
+
+    /** 调用方必须已经持有 mutex。 */
+    private suspend fun determineStartStateLocked() {
+        val home = placeRepository.get(PlaceIds.HOME)
+        val insideHome = if (home.lat == null || home.lon == null) {
+            null
+        } else {
+            val location = try {
+                freshLocation(REQUEST_TIMEOUT_MS)
+            } catch (_: SecurityException) {
+                null
+            }
+            location?.let { lastDistanceMeters = PlaceRules.distanceMeters(it.latitude, it.longitude, home.lat, home.lon) }
+            location?.let { PlaceRules.isInside(it.latitude, it.longitude, home.lat, home.lon, home.radiusMeters) }
+        }
+        val state = PlaceRules.initialState(insideHome)
+        tracker = PlaceTracker(state)
+        stopWindowLocked()
+        if (polling) requestUpdates(POLL_INTERVAL_MS)
+        // 状态与之前记录的相同时不写新的记录：最近一次“在家”的记录是一轮出门的起点，不能因为应用重启而重置。
+        if (database.eventRecordDao().lastPlaceState()?.result == state.label) return
+        writeState(
+            at = System.currentTimeMillis(),
+            state = state,
+            reason = "应用启动时根据当前位置确定：" + when (insideHome) {
+                true -> "在家"
+                false -> "在家以外"
+                null -> "无法确定位置"
+            },
+        )
+    }
+
+    /** 收到一次定位。太旧的定位不代表当前位置，不用。 */
+    private fun onLocation(location: Location) {
+        scope.launch {
+            val now = System.currentTimeMillis()
+            if (now - location.time > STALE_MS) return@launch
+            onReading { home ->
+                if (home.lat == null || home.lon == null) return@onReading null
+                val distance = PlaceRules.distanceMeters(location.latitude, location.longitude, home.lat, home.lon)
+                lastDistanceMeters = distance
+                PlaceReading(location.time, distance <= home.radiusMeters)
+            }
+        }
+    }
+
+    /** 收到地理围栏事件。事件本身算作一次读数，之后由位置更新确认它持续了多久。 */
+    fun onGeofenceTransition(insideHome: Boolean) {
+        scope.launch { onReading { home -> if (home.lat == null) null else PlaceReading(System.currentTimeMillis(), insideHome) } }
+    }
+
+    /**
+     * 处理一次读数。[locate] 收到家当前的数据，返回读数；无法得到读数时返回 null。
+     */
+    private suspend fun onReading(locate: suspend (home: PlaceEntity) -> PlaceReading?) = mutex.withLock {
+        val t = tracker ?: return@withLock
+        val reading = try {
+            locate(placeRepository.get(PlaceIds.HOME))
+        } catch (_: SecurityException) {
+            null
+        } ?: return@withLock
+        val settings = settingsRepository.currentSettings()
+        val debounceMs = settings.locationDebounceMinutes * 60_000L
+        val minutes = settings.locationDebounceMinutes
+        val transition = t.onReading(reading, debounceMs)
+        if (transition == null) {
+            // 读数与状态不一致，开始计时。
+            if (t.pending != null) openWindow(debounceMs) else stopWindowLocked()
+            return@withLock
+        }
+        stopWindowLocked()
+        val distance = lastDistanceMeters?.let { PlaceRules.distanceText(it) }
+        val stateReason = when {
+            transition.from == PlaceState.UNKNOWN -> "位置恢复确定：" + if (reading.insideHome) "在家" else "在家以外"
+            transition.to == PlaceState.OUT -> "离开家的范围，并在家以外持续了 $minutes 分钟" + (distance?.let { "（$it）" } ?: "")
+            else -> "进入家的范围，并持续了 $minutes 分钟"
+        }
+        // 先取这一轮的起点，再写入转移的记录，否则取到的是下面刚写入的记录。
+        val homeSince = database.eventRecordDao().lastPlaceState()
+            ?.takeIf { it.result == PlaceState.AT_HOME.label }
+            ?.at
+        writeState(transition.at, transition.to, stateReason)
+        if (transition.leavesHome) leaveHome(transition.at, settings, distance, homeSince)
+    }
+
+    private suspend fun leaveHome(now: Long, settings: SettingsEntity, distance: String?, homeSince: Long?) {
+        val title = database.contextDao().get(ContextIds.LEAVE_HOME)?.title ?: ContextIds.LEAVE_HOME
+        val setting = database.settingsDao().getContextSetting(ContextIds.LEAVE_HOME)
+            ?: ContextSettingEntity(ContextIds.LEAVE_HOME, ContextSettingEntity.defaultWeekDays(ContextIds.LEAVE_HOME))
+        val dayStart = dayStart(now)
+        val reason = PlaceRules.LEAVE_HOME_REASON + (distance?.let { "，手机在家以外$it" } ?: "")
+        val decision = PlaceRules.decideLeaveHome(
+            now = now,
+            dayStart = dayStart,
+            homeSince = homeSince,
+            enabled = setting.enabled,
+            appliesToday = setting.appliesOn(todayIndex()),
+            events = database.eventRecordDao().since(dayStart),
+            reason = reason,
+        )
+        when (decision) {
+            is Decision.Remind -> {
+                database.eventRecordDao().insert(
+                    EventRecordEntity(
+                        at = now,
+                        kind = EventKind.JUDGMENT,
+                        contextId = ContextIds.LEAVE_HOME,
+                        contextTitle = title,
+                        result = JudgmentRules.RESULT_REMINDED,
+                        reason = decision.reason,
+                    ),
+                )
+                reminderRepository.remind(ContextIds.LEAVE_HOME, title, decision.reason)
+            }
+
+            is Decision.Skip -> writeSkip(now, title, decision.reason)
+        }
+    }
+
+    private suspend fun writeSkip(at: Long, title: String, reason: String) {
+        database.eventRecordDao().insert(
+            EventRecordEntity(
+                at = at,
+                kind = EventKind.PLACE_STATE,
+                contextId = ContextIds.LEAVE_HOME,
+                contextTitle = title,
+                result = "不提醒",
+                reason = reason,
+            ),
+        )
+    }
+
+    private suspend fun writeState(at: Long, state: PlaceState, reason: String) {
+        database.eventRecordDao().insert(
+            EventRecordEntity(
+                at = at,
+                kind = EventKind.PLACE_STATE,
+                contextId = ContextIds.LEAVE_HOME,
+                contextTitle = "位置状态",
+                result = state.label,
+                reason = reason,
+            ),
+        )
+    }
+
+    // ---------- 地理围栏和位置更新 ----------
+
+    /** 以家为中心注册地理围栏。无法注册时改为一直接收低频率的位置更新。 */
+    private suspend fun registerGeofence(home: PlaceEntity) {
+        if (geofenceUnavailable) {
+            startPolling()
+            return
+        }
+        if (!hasForegroundLocationPermission(context)) return
+        val pending = geofenceIntent()
+        val geofence = Geofence.Builder()
+            .setRequestId(GEOFENCE_ID)
+            .setCircularRegion(home.lat!!, home.lon!!, home.radiusMeters.toFloat())
+            .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
+            // 必须写明有效期，否则 Android 14 及以上不接受没有有效期的围栏。重启后围栏会消失，应用启动时重新注册。
+            .setExpirationDuration(TimeUnit.DAYS.toMillis(30))
+            .build()
+        val request = GeofencingRequest.Builder().setInitialTrigger(0).addGeofence(geofence).build()
+        // 设备上没有可用的定位服务时这个请求可能一直没有结果，所以最多等这么久。
+        val ok = withTimeoutOrNull(GEOFENCE_TIMEOUT_MS) {
+            suspendCancellableCoroutine { continuation ->
+                try {
+                    LocationServices.getGeofencingClient(context).addGeofences(request, pending)
+                        .addOnCompleteListener(context.mainExecutor) { task ->
+                            if (continuation.isActive) continuation.resume(task.isSuccessful)
+                        }
+                } catch (_: RuntimeException) {
+                    if (continuation.isActive) continuation.resume(false)
+                }
+            }
+        } ?: false
+        if (!ok) {
+            geofenceUnavailable = true
+            startPolling()
+        }
+    }
+
+    /** 设备上没有地理围栏可用（例如没有谷歌移动服务）时，一直以低频率接收位置更新。 */
+    private fun startPolling() {
+        if (polling) return
+        polling = true
+        if (tracker != null) requestUpdates(POLL_INTERVAL_MS)
+    }
+
+    /** 打开确认窗口：接收位置更新，到时间还没有新读数时主动定位一次。调用方必须已经持有 mutex。 */
+    private fun openWindow(debounceMs: Long) {
+        if (!polling) requestUpdates(0L)
+        windowJob?.cancel()
+        windowJob = scope.launch {
+            delay(debounceMs + CHECK_DELAY_MS)
+            deliver(freshLocation(REQUEST_TIMEOUT_MS))
+        }
+        scope.launch {
+            delay(debounceMs + WINDOW_EXTRA_MS)
+            stopWindow()
+        }
+    }
+
+    /** 确认窗口结束时关闭。仍然没有确认的读数保留计时，下一次读数到达时再判断。 */
+    private suspend fun stopWindow() = mutex.withLock {
+        windowJob?.cancel()
+        windowJob = null
+        if (!polling) removeUpdates()
+    }
+
+    /** 调用方必须已经持有 mutex。 */
+    private fun stopWindowLocked() {
+        windowJob?.cancel()
+        windowJob = null
+        if (!polling) removeUpdates()
+    }
+
+    /** 把一次定位作为读数交给跟踪器。 */
+    private fun deliver(location: Location?) {
+        if (location != null) onLocation(location)
+    }
+
+    private fun requestUpdates(intervalMs: Long) {
+        if (!hasForegroundLocationPermission(context)) return
+        if (updatesRequested) return
+        var requested = false
+        for (provider in PROVIDERS) {
+            try {
+                if (manager.isProviderEnabled(provider)) {
+                    manager.requestLocationUpdates(provider, intervalMs, 0f, listener, Looper.getMainLooper())
+                    requested = true
+                }
+            } catch (_: SecurityException) {
+            }
+        }
+        updatesRequested = requested
+    }
+
+    private fun removeUpdates() {
+        if (!updatesRequested) return
+        manager.removeUpdates(listener)
+        updatesRequested = false
+    }
+
+    /** 向定位模块要一个新的位置，每个可用的定位来源最多等待 timeoutMs。 */
+    private suspend fun freshLocation(timeoutMs: Long): Location? = coroutineScope<Location?> {
+        if (!hasForegroundLocationPermission(context)) return@coroutineScope null
+        PROVIDERS.map { provider ->
+            async {
+                try {
+                    if (!manager.isProviderEnabled(provider)) return@async null
+                    withTimeoutOrNull(timeoutMs) {
+                        suspendCancellableCoroutine<Location?> { continuation ->
+                            val signal = android.os.CancellationSignal()
+                            LocationManagerCompat.getCurrentLocation(
+                                manager,
+                                provider,
+                                signal,
+                                context.mainExecutor,
+                            ) { location ->
+                                if (continuation.isActive) continuation.resume(location)
+                            }
+                            continuation.invokeOnCancellation { signal.cancel() }
+                        }
+                    }
+                } catch (_: SecurityException) {
+                    null
+                }
+            }
+        }.awaitAll().filterNotNull().maxByOrNull { it.time }
+    }
+
+    private fun geofenceIntent() = android.app.PendingIntent.getBroadcast(
+        context,
+        REQUEST_GEOFENCE,
+        Intent(context, GeofenceReceiver::class.java),
+        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE,
+    )
+
+    private companion object {
+        const val GEOFENCE_ID = "home"
+        const val REQUEST_GEOFENCE = 3001
+
+        /** 等待注册地理围栏的时间。 */
+        const val GEOFENCE_TIMEOUT_MS = 10_000L
+
+        /** 起点判断和确认读数时等待定位的时间。 */
+        const val REQUEST_TIMEOUT_MS = 15_000L
+
+        /** 超过这么久的定位不作为当前位置。 */
+        const val STALE_MS = 60_000L
+
+        /** 没有地理围栏时接收位置更新的间隔。 */
+        const val POLL_INTERVAL_MS = 60_000L
+
+        /** 读数持续了这么久之后还没有确认时，主动定位一次。 */
+        const val CHECK_DELAY_MS = 2_000L
+
+        /** 确认窗口比防抖时长多开这么久。 */
+        const val WINDOW_EXTRA_MS = 60_000L
+
+        val PROVIDERS = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+    }
+}
+
+/** 收到进入或离开家的范围的事件。 */
+class GeofenceReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val event = try {
+            GeofencingEvent.fromIntent(intent)
+        } catch (_: RuntimeException) {
+            null
+        } ?: return
+        if (event.hasError()) return
+        when (event.geofenceTransition) {
+            Geofence.GEOFENCE_TRANSITION_ENTER -> (context.applicationContext as dev.karasawaumi.dontforget.DontForgetApp).placeMonitor.onGeofenceTransition(true)
+            Geofence.GEOFENCE_TRANSITION_EXIT -> (context.applicationContext as dev.karasawaumi.dontforget.DontForgetApp).placeMonitor.onGeofenceTransition(false)
+        }
+    }
+}
