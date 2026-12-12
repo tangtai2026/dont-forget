@@ -249,6 +249,68 @@ object PlaceRules {
     private const val EARTH_RADIUS_METERS = 6_371_000.0
 }
 
+/** 触发原因里关于 WiFi 的部分。 */
+object WifiRules {
+    /** 断开家里 WiFi 后视为离开家（规格文档第 4.1 节）。[seconds] 是 WiFi 防抖时长。 */
+    fun leaveHomeReason(seconds: Int): String = "断开家里 WiFi，并持续了 $seconds 秒"
+
+    /** 连上家里 WiFi 时回家清单的触发原因。[minutes] 是回家清单等待时长。 */
+    fun arriveHomeReason(minutes: Int): String = PlaceRules.ARRIVE_HOME_REASON + "，连上家里 WiFi，并在家持续了 $minutes 分钟"
+
+    /** 连上公司 WiFi 时到公司清单的触发原因。 */
+    const val ARRIVE_OFFICE_REASON: String = PlaceRules.ARRIVE_OFFICE_REASON + "，连上公司 WiFi"
+
+    /**
+     * 把位置读数和 WiFi 的连接状态合在一起（规格文档第 4.1 节）：位置在范围之内，或者连着对应的 WiFi，都算在范围之内。
+     * 只依赖传入的数据，可以用构造的读数来测试。
+     */
+    fun combine(location: PlaceReading, wifiHome: Boolean, wifiOffice: Boolean): PlaceReading =
+        location.copy(insideHome = location.insideHome || wifiHome, insideOffice = location.insideOffice || wifiOffice)
+
+    /**
+     * WiFi 连接状态的防抖（规格文档第 4.2 节）：状态与已确认的不同时开始计时，持续达到 WiFi 防抖时长才确认。
+     * 确认之后调用方再送出读数，所以之后不需要再等位置的防抖时长。
+     * 只依赖传入的状态和时刻，可以用构造的数据来测试。
+     */
+    class Tracker(private val debounceMs: Long, initialHome: Boolean = false, initialOffice: Boolean = false) {
+        /** 正在计时中的状态：从 since 起一直没有再变化。 */
+        data class Pending(val home: Boolean, val office: Boolean, val since: Long)
+
+        /** 已确认的状态：是否连着家里的 WiFi、公司的 WiFi。 */
+        var connectedHome = initialHome
+            private set
+
+        var connectedOffice = initialOffice
+            private set
+
+        var pending: Pending? = null
+            private set
+
+        /**
+         * 处理一次当前的连接状态。状态变化并持续达到防抖时长后确认，这时返回 true；其余情况返回 false。
+         * 调用方在计时期间要隔一段时间再调用一次。
+         */
+        fun onState(home: Boolean, office: Boolean, at: Long): Boolean {
+            // 回到已经确认的状态，计时取消。
+            if (home == connectedHome && office == connectedOffice) {
+                pending = null
+                return false
+            }
+            val current = pending
+            if (current == null || current.home != home || current.office != office) {
+                pending = Pending(home, office, at)
+                if (debounceMs > 0) return false
+            }
+            val since = pending!!.since
+            if (at - since < debounceMs) return false
+            pending = null
+            connectedHome = home
+            connectedOffice = office
+            return true
+        }
+    }
+}
+
 /**
  * 位置读数的防抖（规格文档第 4.2 节）：读数与当前状态不一致时开始计时，
  * 持续达到位置防抖时长才发生转移；期间读数恢复一致就取消计时。
@@ -275,6 +337,8 @@ class PlaceTracker(startState: PlaceState) {
         val arrivesHome: Boolean = false,
         val arrivesOffice: Boolean = false,
         val leavesOffice: Boolean = false,
+        /** 这次转移是根据哪种信号的读数确认的，决定触发原因的写法。 */
+        val source: Source = Source.LOCATION,
     )
 
     var state: PlaceState = startState
@@ -288,8 +352,15 @@ class PlaceTracker(startState: PlaceState) {
      *
      * @param debounceMs 位置防抖时长
      * @param arriveWaitMs 回家清单等待时长。读数位于家的范围之内时，要持续达到它与位置防抖时长中较长的一个才转移
+     * @param debounceMs 这次读数需要持续的时间。WiFi 的读数在防抖用完后才送进来，传 0
+     * @param source 这次读数来自哪种信号。计时以开始计时的那一次读数为准
      */
-    fun onReading(reading: PlaceReading, debounceMs: Long, arriveWaitMs: Long = debounceMs): Transition? {
+    fun onReading(
+        reading: PlaceReading,
+        debounceMs: Long,
+        arriveWaitMs: Long = debounceMs,
+        source: Source = Source.LOCATION,
+    ): Transition? {
         val to = PlaceRules.stateOf(reading)
         // 位置未知时任何读数都与状态不一致，稳定之后直接确定状态，不触发清单。
         if (state != PlaceState.UNKNOWN && state == to) {
@@ -300,11 +371,13 @@ class PlaceTracker(startState: PlaceState) {
         val current = pending
         if (current == null || current.insideHome != reading.insideHome || current.insideOffice != reading.insideOffice) {
             pending = Pending(reading.insideHome, reading.at, reading.insideOffice)
+            pendingHoldMs = holdMs
+            pendingSource = source
             // 时长为零时不需要等之后的读数。
             if (holdMs > 0) return null
         }
         // 读数的时刻必须达到计时起点加需要持续的时长，只有经过的时间不够。
-        if (reading.at - pending!!.since < holdMs) return null
+        if (reading.at - pending!!.since < pendingHoldMs) return null
         pending = null
         val from = state
         state = to
@@ -318,6 +391,14 @@ class PlaceTracker(startState: PlaceState) {
             arrivesHome = known && to == PlaceState.AT_HOME,
             arrivesOffice = known && to == PlaceState.AT_OFFICE,
             leavesOffice = known && from == PlaceState.AT_OFFICE,
+            source = pendingSource,
         )
     }
+
+    /** 读数来自哪种信号。WiFi 的读数在 WiFi 防抖用完之后才送进来，不再需要等待位置的防抖时长。 */
+    enum class Source { LOCATION, WIFI }
+
+    /** 正在计时中的读数需要持续的时长和来源。同一种读数之后再次到达时不改变它们。 */
+    private var pendingHoldMs = 0L
+    private var pendingSource: Source = Source.LOCATION
 }

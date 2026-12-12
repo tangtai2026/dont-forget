@@ -9,6 +9,7 @@ import dev.karasawaumi.dontforget.logic.PlaceReading
 import dev.karasawaumi.dontforget.logic.PlaceRules
 import dev.karasawaumi.dontforget.logic.PlaceState
 import dev.karasawaumi.dontforget.logic.PlaceTracker
+import dev.karasawaumi.dontforget.logic.WifiRules
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -574,5 +575,153 @@ class PlaceRulesTest {
         assertTrue(PlaceRules.isHomeForBedtime(PlaceState.AT_HOME.label))
         assertFalse(PlaceRules.isHomeForBedtime(PlaceState.OUT.label))
         assertFalse(PlaceRules.isHomeForBedtime(PlaceState.AT_OFFICE.label))
+    }
+
+    // ---------- WiFi ----------
+
+    @Test
+    fun `位置在家的范围之外但连着家里 WiFi 时算在家，位置和 WiFi 任一成立即可`() {
+        val outside = PlaceReading(dayStart, insideHome = false)
+
+        val home = WifiRules.combine(outside, wifiHome = true, wifiOffice = false)
+        assertTrue(home.insideHome)
+        assertFalse(home.insideOffice)
+
+        val office = WifiRules.combine(outside, wifiHome = false, wifiOffice = true)
+        assertFalse(office.insideHome)
+        assertTrue(office.insideOffice)
+    }
+
+    @Test
+    fun `没有连 WiFi 或者 WiFi 断开后只按位置判断`() {
+        val outside = WifiRules.combine(PlaceReading(dayStart, insideHome = false, insideOffice = true), wifiHome = false, wifiOffice = false)
+
+        assertFalse(outside.insideHome)
+        assertTrue(outside.insideOffice)
+        val none = WifiRules.combine(PlaceReading(dayStart, insideHome = false), wifiHome = false, wifiOffice = false)
+        assertEquals(PlaceState.OUT, PlaceRules.initialState(none.insideHome, none.insideOffice))
+    }
+
+    @Test
+    fun `WiFi 断开持续达到防抖时长才确认，不到时长就恢复的不算`() {
+        val tracker = WifiRules.Tracker(debounceMs = 30_000L, initialHome = true)
+
+        assertFalse(tracker.onState(home = false, office = false, at = dayStart))
+        assertTrue(tracker.connectedHome)
+        // 10 秒后 WiFi 又连上了，计时取消。
+        assertFalse(tracker.onState(home = true, office = false, at = dayStart + 10_000))
+        assertNull(tracker.pending)
+        assertTrue(tracker.connectedHome)
+    }
+
+    @Test
+    fun `WiFi 断开持续达到防抖时长后确认`() {
+        val tracker = WifiRules.Tracker(debounceMs = 30_000L, initialHome = true)
+
+        assertFalse(tracker.onState(home = false, office = false, at = dayStart))
+        assertTrue(tracker.onState(home = false, office = false, at = dayStart + 30_000))
+        assertFalse(tracker.connectedHome)
+        // 已经确认的状态再次报告时不算变化。
+        assertFalse(tracker.onState(home = false, office = false, at = dayStart + 60_000))
+    }
+
+    @Test
+    fun `WiFi 防抖时长为零时立即确认`() {
+        val tracker = WifiRules.Tracker(debounceMs = 0L)
+
+        assertTrue(tracker.onState(home = true, office = false, at = dayStart))
+        assertTrue(tracker.connectedHome)
+    }
+
+    @Test
+    fun `连上公司 WiFi 的读数立即到达公司，不等待位置防抖时长`() {
+        val tracker = PlaceTracker(PlaceState.OUT)
+
+        val transition = tracker.onReading(
+            PlaceReading(dayStart, insideHome = false, insideOffice = true),
+            debounceMs = 0,
+            source = PlaceTracker.Source.WIFI,
+        )
+
+        assertTrue(transition!!.arrivesOffice)
+        assertEquals(PlaceTracker.Source.WIFI, transition.source)
+        assertEquals(PlaceState.AT_OFFICE, tracker.state)
+    }
+
+    @Test
+    fun `在家时断开家里 WiFi 的读数立即转为外出`() {
+        val tracker = PlaceTracker(PlaceState.AT_HOME)
+
+        val transition = tracker.onReading(PlaceReading(dayStart, insideHome = false), debounceMs = 0, source = PlaceTracker.Source.WIFI)
+
+        assertTrue(transition!!.leavesHome)
+        assertEquals(PlaceTracker.Source.WIFI, transition.source)
+        assertEquals(PlaceState.OUT, tracker.state)
+    }
+
+    @Test
+    fun `连上家里 WiFi 后持续达到回家清单等待时长才转为在家`() {
+        val tracker = PlaceTracker(PlaceState.OUT)
+        val wait = 10 * MINUTE
+        assertNull(tracker.onReading(PlaceReading(dayStart, insideHome = true), debounceMs = 0, arriveWaitMs = wait, source = PlaceTracker.Source.WIFI))
+        // 期间位置读数说在家以外，计时取消：等待期间 WiFi 断开时本次判断作废。
+        assertNull(tracker.onReading(PlaceReading(dayStart + MINUTE, insideHome = false), debounce))
+        assertNull(tracker.pending)
+    }
+
+    @Test
+    fun `连上家里 WiFi 后 WiFi 一直连着，位置读数也按在家计算，等待时长用完时转为在家`() {
+        val tracker = PlaceTracker(PlaceState.OUT)
+        val wait = 10 * MINUTE
+        val wifi = PlaceReading(dayStart, insideHome = true)
+        assertNull(tracker.onReading(wifi, debounceMs = 0, arriveWaitMs = wait, source = PlaceTracker.Source.WIFI))
+        // 位置读数经过 WiFi 合并后同样是在家，不会取消计时，也不改变需要持续的时长。
+        for (minute in 1 until 10) {
+            assertNull(tracker.onReading(WifiRules.combine(PlaceReading(dayStart + minute * MINUTE, insideHome = false), true, false), debounce, wait))
+        }
+        val transition = tracker.onReading(WifiRules.combine(PlaceReading(dayStart + wait, insideHome = false), true, false), debounce, wait)
+
+        assertTrue(transition!!.arrivesHome)
+        assertEquals(PlaceTracker.Source.WIFI, transition.source)
+    }
+
+    @Test
+    fun `计时时长以开始计时的读数为准，之后到达的读数不改变它`() {
+        val tracker = PlaceTracker(PlaceState.AT_HOME)
+        assertNull(tracker.onReading(PlaceReading(dayStart, insideHome = false), debounce))
+        // 位置读数开始的计时需要位置防抖时长，之后 WiFi 读数到达也不缩短。
+        assertNull(tracker.onReading(PlaceReading(dayStart + MINUTE, insideHome = false), debounceMs = 0, source = PlaceTracker.Source.WIFI))
+        assertEquals(PlaceState.AT_HOME, tracker.state)
+        assertEquals(PlaceTracker.Source.LOCATION, tracker.onReading(PlaceReading(dayStart + debounce, insideHome = false), debounce)!!.source)
+    }
+
+    @Test
+    fun `WiFi 和位置同时成立时只记录一次转移：出门已经提醒过，位置随后离开家不再提醒`() {
+        val events = listOf(judgment(ContextIds.LEAVE_HOME, dayStart + 8 * 60 * MINUTE + 30_000))
+
+        assertEquals(Decision.Skip("这一轮已经提醒过"), decide(now = dayStart + 9 * 60 * MINUTE, events = events))
+    }
+
+    @Test
+    fun `WiFi 和位置同时成立时只记录一次转移：到公司已经提醒过，位置随后到达不再提醒`() {
+        val outSince = dayStart + 8 * 60 * MINUTE
+        val events = listOf(judgment(ContextIds.ARRIVE_OFFICE, dayStart + 9 * 60 * MINUTE + 30_000))
+
+        assertEquals(
+            Decision.Skip("这一轮已经提醒过"),
+            decideArriveOffice(now = dayStart + 10 * 60 * MINUTE, outSince = outSince, events = events),
+        )
+    }
+
+    @Test
+    fun `WiFi 和位置同时成立时只记录一次转移：回家已经提醒过，位置随后到达不再提醒`() {
+        // 上午 8 点外出，9 点 10 分回到家并提醒过，之后位置的读数也确认到家。
+        val outSince = dayStart + 8 * 60 * MINUTE
+        val events = listOf(judgment(ContextIds.ARRIVE_HOME, dayStart + 9 * 60 * MINUTE + 10 * MINUTE))
+
+        assertEquals(
+            Decision.Skip("这一轮已经提醒过"),
+            decideArriveHome(outSince = outSince, events = events),
+        )
     }
 }

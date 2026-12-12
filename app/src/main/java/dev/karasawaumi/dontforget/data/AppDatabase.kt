@@ -12,7 +12,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EventRecordEntity::class,
         PlaceEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -117,6 +117,13 @@ abstract class AppDatabase : RoomDatabase() {
                         "`radiusMeters` INTEGER NOT NULL, " +
                         "PRIMARY KEY(`placeId`))",
                 )
+            }
+        }
+
+        /** 第 7 版给地点增加了 WiFi 名称。 */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `place` ADD COLUMN `wifiSsid` TEXT")
             }
         }
     }

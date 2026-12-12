@@ -25,6 +25,8 @@ data class PlaceEntity(
     val lon: Double?,
     /** 范围半径，单位是米。 */
     val radiusMeters: Int = DEFAULT_RADIUS_METERS,
+    /** 这个地点的 WiFi 名称。还没有记录时为空，这时该地点只使用位置判断。 */
+    val wifiSsid: String? = null,
 ) {
     companion object {
         /** 规格文档第 10 节：范围半径默认 200 米。 */

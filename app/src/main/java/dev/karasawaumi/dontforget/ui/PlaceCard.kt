@@ -55,7 +55,7 @@ internal fun parseCoordinate(text: String, isLatitude: Boolean): Double? {
 }
 
 /**
- * 一个地点的设置：位置、纬度、经度、范围半径，以及“使用当前位置”。
+ * 一个地点的设置：位置、纬度、经度、范围半径、WiFi，以及“使用当前位置”“记录当前连接的 WiFi”。
  * 没有位置权限时显示提示，纬度和经度仍然可以手动输入。
  */
 @Composable
@@ -117,6 +117,25 @@ internal fun PlaceCard(placeId: String, title: String, onEdit: EditRequest) {
             onEdit("$title 的范围半径", ValueType.METERS) { radius ->
                 repository.update(placeId) { it.copy(radiusMeters = radius) }
             }
+        }
+        ValueRow(label = "WiFi", value = place?.wifiSsid ?: "未设置", onClick = null)
+        TextButton(
+            onClick = {
+                val ssid = repository.currentWifiSsid()
+                if (ssid == null) {
+                    message = "没有读取到当前连接的 WiFi，没有保存。请确认已经连接 WiFi 并且开启了定位后重试。"
+                } else {
+                    repository.update(placeId) { it.copy(wifiSsid = ssid) }
+                    message = "已记录当前连接的 WiFi：$ssid"
+                }
+            },
+            modifier = Modifier.padding(start = 8.dp),
+        ) { Text(text = "记录当前连接的 WiFi") }
+        if (place?.wifiSsid != null) {
+            TextButton(
+                onClick = { repository.update(placeId) { it.copy(wifiSsid = null) } },
+                modifier = Modifier.padding(start = 8.dp),
+            ) { Text(text = "清除 WiFi") }
         }
         TextButton(
             onClick = {

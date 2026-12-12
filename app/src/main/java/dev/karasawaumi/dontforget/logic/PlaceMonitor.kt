@@ -3,10 +3,13 @@ package dev.karasawaumi.dontforget.logic
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.net.wifi.WifiManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Looper
+import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingEvent
@@ -79,10 +82,37 @@ class PlaceMonitor(
 
     private val listener = LocationListener { location -> onLocation(location) }
 
+    /** 已确认的 WiFi 连接状态：是否连着家里的 WiFi、公司的 WiFi。没有记录 WiFi 的地点始终为 false。 */
+    private var wifiHome = false
+
+    private var wifiOffice = false
+
+    private val wifiReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = onWifiChanged()
+    }
+
     /** 监听服务启动后调用。 */
     fun start() {
         if (started) return
         started = true
+        scope.launch {
+            ContextCompat.registerReceiver(
+                context,
+                wifiReceiver,
+                IntentFilter(WifiManager.NETWORK_STATE_CHANGED_ACTION),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
+        // 启动时已经连着家里或公司的 WiFi 的话，直接算作已确认，不触发任何清单。
+        scope.launch {
+            val home = placeRepository.get(PlaceIds.HOME).wifiSsid
+            val office = placeRepository.get(PlaceIds.OFFICE).wifiSsid
+            val ssid = currentWifi()
+            mutex.withLock {
+                wifiHome = home != null && ssid == home
+                wifiOffice = office != null && ssid == office
+            }
+        }
         scope.launch { determineStartState() }
         scope.launch {
             placeRepository.observePlaces().collect { places ->
@@ -117,6 +147,48 @@ class PlaceMonitor(
         windowJob?.cancel()
         windowJob = null
         removeUpdates()
+        try {
+            context.unregisterReceiver(wifiReceiver)
+        } catch (_: IllegalArgumentException) {
+            // 还没有注册成功。
+        }
+    }
+
+    /** 当前连接的 WiFi 名称。读取名称需要位置权限和已开启的定位，不具备时返回 null。 */
+    private fun currentWifi(): String? = placeRepository.currentWifiSsid()
+
+    /**
+     * WiFi 的连接状态变了。等够 WiFi 防抖时长后状态仍然如此才确认（规格文档第 4.2 节），
+     * 确认后送出一次读数：连上家里或公司的 WiFi 算位于对应的范围之内，断开家里 WiFi 算离开了家。
+     */
+    private fun onWifiChanged() {
+        scope.launch {
+            val settings = settingsRepository.currentSettings()
+            val home = placeRepository.get(PlaceIds.HOME).wifiSsid
+            val office = placeRepository.get(PlaceIds.OFFICE).wifiSsid
+            val ssid = currentWifi()
+            val homeTarget = home != null && ssid == home
+            val officeTarget = office != null && ssid == office
+            val wasHome = mutex.withLock { wifiHome }
+            val wasOffice = mutex.withLock { wifiOffice }
+            val changedHome = homeTarget != wasHome
+            val changedOffice = officeTarget != wasOffice
+            if (!changedHome && !changedOffice) return@launch
+            if (settings.wifiDebounceSeconds > 0) delay(settings.wifiDebounceSeconds * 1000L)
+            // 防抖时长过了，再读一次：期间又变了就不算。
+            val now = currentWifi()
+            val homeNow = home != null && now == home
+            val officeNow = office != null && now == office
+            if (homeNow != homeTarget || officeNow != officeTarget) return@launch
+            mutex.withLock {
+                wifiHome = homeNow
+                wifiOffice = officeNow
+            }
+            // 只有三种情况算证据（规格文档第 4.1 节）：连上家里或公司的 WiFi，以及从在家状态下断开家里 WiFi。
+            if (!(homeNow && changedHome) && !(officeNow && changedOffice) && !(changedHome && !homeNow && wasHome)) return@launch
+            onReading(source = PlaceTracker.Source.WIFI) {                PlaceReading(System.currentTimeMillis(), insideHome = homeNow, insideOffice = officeNow)
+            }
+        }
     }
 
     /** 起点判断（规格文档第 3.3 节第 1 条）：根据当前位置确定状态，不触发任何清单。 */
@@ -136,7 +208,7 @@ class PlaceMonitor(
         } catch (_: SecurityException) {
             null
         }
-        val reading = location?.let { readingOf(it.time, it.latitude, it.longitude) }
+        val reading = location?.let { readingOf(it.time, it.latitude, it.longitude) }?.let { WifiRules.combine(it, wifiHome, wifiOffice) }
         val state = PlaceRules.initialState(reading?.insideHome, reading?.insideOffice)
         tracker = PlaceTracker(state)
         stopWindowLocked()
@@ -199,19 +271,23 @@ class PlaceMonitor(
 
     /**
      * 处理一次读数。[locate] 收到家当前的数据，返回读数；无法得到读数时返回 null。
+     * 位置的读数与已确认的 WiFi 连接状态合在一起；WiFi 的读数在防抖用完之后才送进来，不再等待位置防抖时长。
      */
-    private suspend fun onReading(locate: suspend () -> PlaceReading?) = mutex.withLock {
+    private suspend fun onReading(
+        source: PlaceTracker.Source = PlaceTracker.Source.LOCATION,
+        locate: suspend () -> PlaceReading?,
+    ) = mutex.withLock {
         val t = tracker ?: return@withLock
         val reading = try {
-            locate()
+            if (source == PlaceTracker.Source.LOCATION) locate()?.let { WifiRules.combine(it, wifiHome, wifiOffice) } else locate()
         } catch (_: SecurityException) {
             null
         } ?: return@withLock
         val settings = settingsRepository.currentSettings()
-        val debounceMs = settings.locationDebounceMinutes * 60_000L
+        val debounceMs = if (source == PlaceTracker.Source.WIFI) 0L else settings.locationDebounceMinutes * 60_000L
         val minutes = settings.locationDebounceMinutes
         val waitMs = settings.homeArrivalWaitMinutes * 60_000L
-        val transition = t.onReading(reading, debounceMs, waitMs)
+        val transition = t.onReading(reading, debounceMs, waitMs, source)
         if (transition == null) {
             // 读数与状态不一致，开始计时。回到家时要等到回家清单等待时长用完。
             val holdMs = if (reading.insideHome) PlaceRules.arriveWaitMs(debounceMs, waitMs) else debounceMs
@@ -220,37 +296,46 @@ class PlaceMonitor(
         }
         stopWindowLocked()
         val distance = lastDistanceMeters?.let { PlaceRules.distanceText(it) }
+        val byWifi = transition.source == PlaceTracker.Source.WIFI
         val stateReason = when {
             transition.from == PlaceState.UNKNOWN -> "位置恢复确定：" + when (transition.to) {
                 PlaceState.AT_HOME -> "在家"
                 PlaceState.AT_OFFICE -> "在公司"
                 else -> "在家和公司以外"
             }
-            transition.to == PlaceState.OUT -> when (transition.from) {
-                PlaceState.AT_HOME -> "离开家的范围，并在家以外持续了 $minutes 分钟" + (distance?.let { "（$it）" } ?: "")
+            transition.to == PlaceState.OUT -> when {
+                byWifi -> WifiRules.leaveHomeReason(settings.wifiDebounceSeconds)
+                transition.from == PlaceState.AT_HOME -> "离开家的范围，并在家以外持续了 $minutes 分钟" + (distance?.let { "（$it）" } ?: "")
                 else -> "离开公司的范围，并在公司的范围之外持续了 $minutes 分钟"
             }
-            transition.to == PlaceState.AT_HOME -> "进入家的范围，并在家持续了 ${settings.homeArrivalWaitMinutes} 分钟"
+            transition.to == PlaceState.AT_HOME ->
+                if (byWifi) "连上家里 WiFi，并在家持续了 ${settings.homeArrivalWaitMinutes} 分钟"
+                else "进入家的范围，并在家持续了 ${settings.homeArrivalWaitMinutes} 分钟"
+            transition.to == PlaceState.AT_OFFICE && byWifi -> "连上公司 WiFi"
             else -> "进入公司的范围，并在公司的范围之内持续了 $minutes 分钟"
         }
         // 先取这一轮的起点，再写入转移的记录，否则取到的是下面刚写入的记录。
         val previous = database.eventRecordDao().lastPlaceState()
         val homeSince = previous?.takeIf { it.result == PlaceState.AT_HOME.label }?.at
-        val outSince = previous?.takeIf { it.result == PlaceState.OUT.label }?.at
+        val outSince = database.eventRecordDao().firstAwayFromHome()?.at
         writeState(transition.at, transition.to, stateReason)
-        if (transition.leavesHome) leaveHome(transition.at, settings, distance, homeSince)
-        if (transition.arrivesHome) arriveHome(transition.at, settings, outSince)
-        if (transition.arrivesOffice) arriveOffice(transition.at, settings, outSince)
+        if (transition.leavesHome) leaveHome(transition.at, settings, distance, homeSince, byWifi)
+        if (transition.arrivesHome) arriveHome(transition.at, settings, outSince, byWifi)
+        if (transition.arrivesOffice) arriveOffice(transition.at, settings, outSince, byWifi)
         if (transition.leavesOffice) leaveOffice(transition.at, settings)
     }
 
     /** 从外出到达公司（规格文档第 3.2 节的 T3）。到公司清单没有兜底，也不受时间限制。 */
-    private suspend fun arriveOffice(now: Long, settings: SettingsEntity, outSince: Long?) {
+    private suspend fun arriveOffice(now: Long, settings: SettingsEntity, outSince: Long?, byWifi: Boolean) {
         val title = database.contextDao().get(ContextIds.ARRIVE_OFFICE)?.title ?: ContextIds.ARRIVE_OFFICE
         val setting = database.settingsDao().getContextSetting(ContextIds.ARRIVE_OFFICE)
             ?: ContextSettingEntity(ContextIds.ARRIVE_OFFICE, ContextSettingEntity.defaultWeekDays(ContextIds.ARRIVE_OFFICE))
         val minutes = settings.locationDebounceMinutes
-        val reason = PlaceRules.ARRIVE_OFFICE_REASON + "，并在公司的范围之内持续了 $minutes 分钟"
+        val reason = if (byWifi) {
+            WifiRules.ARRIVE_OFFICE_REASON
+        } else {
+            PlaceRules.ARRIVE_OFFICE_REASON + "，并在公司的范围之内持续了 $minutes 分钟"
+        }
         val decision = PlaceRules.decideArriveOffice(
             now = now,
             outSince = outSince,
@@ -313,11 +398,15 @@ class PlaceMonitor(
     }
 
     /** 从外出回到家（规格文档第 3.2 节的 T5、第 3.3 节第 7 条）。回家清单不受时间限制。 */
-    private suspend fun arriveHome(now: Long, settings: SettingsEntity, outSince: Long?) {
+    private suspend fun arriveHome(now: Long, settings: SettingsEntity, outSince: Long?, byWifi: Boolean) {
         val title = database.contextDao().get(ContextIds.ARRIVE_HOME)?.title ?: ContextIds.ARRIVE_HOME
         val setting = database.settingsDao().getContextSetting(ContextIds.ARRIVE_HOME)
             ?: ContextSettingEntity(ContextIds.ARRIVE_HOME, ContextSettingEntity.defaultWeekDays(ContextIds.ARRIVE_HOME))
-        val reason = PlaceRules.ARRIVE_HOME_REASON + "，并在家持续了 ${settings.homeArrivalWaitMinutes} 分钟"
+        val reason = if (byWifi) {
+            WifiRules.arriveHomeReason(settings.homeArrivalWaitMinutes)
+        } else {
+            PlaceRules.ARRIVE_HOME_REASON + "，并在家持续了 ${settings.homeArrivalWaitMinutes} 分钟"
+        }
         val decision = PlaceRules.decideArriveHome(
             now = now,
             outSince = outSince,
@@ -354,12 +443,16 @@ class PlaceMonitor(
         }
     }
 
-    private suspend fun leaveHome(now: Long, settings: SettingsEntity, distance: String?, homeSince: Long?) {
+    private suspend fun leaveHome(now: Long, settings: SettingsEntity, distance: String?, homeSince: Long?, byWifi: Boolean) {
         val title = database.contextDao().get(ContextIds.LEAVE_HOME)?.title ?: ContextIds.LEAVE_HOME
         val setting = database.settingsDao().getContextSetting(ContextIds.LEAVE_HOME)
             ?: ContextSettingEntity(ContextIds.LEAVE_HOME, ContextSettingEntity.defaultWeekDays(ContextIds.LEAVE_HOME))
         val dayStart = dayStart(now)
-        val reason = PlaceRules.LEAVE_HOME_REASON + (distance?.let { "，手机在家以外$it" } ?: "")
+        val reason = if (byWifi) {
+            WifiRules.leaveHomeReason(settings.wifiDebounceSeconds)
+        } else {
+            PlaceRules.LEAVE_HOME_REASON + (distance?.let { "，手机在家以外$it" } ?: "")
+        }
         val decision = PlaceRules.decideLeaveHome(
             now = now,
             dayStart = dayStart,

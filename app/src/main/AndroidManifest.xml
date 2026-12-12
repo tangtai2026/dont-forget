@@ -19,6 +19,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- 在后台接收位置更新，用来确认离开家或回到家持续了位置防抖时长。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- 读取当前连接的 WiFi 名称，以及 WiFi 的连接和断开。读取名称需要已有的精确定位权限。 -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:name=".DontForgetApp"

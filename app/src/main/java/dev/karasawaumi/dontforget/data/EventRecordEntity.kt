@@ -74,4 +74,15 @@ interface EventRecordDao {
     /** 最近一次位置状态记录，不包括“不提醒”的记录。 */
     @Query("SELECT * FROM event_record WHERE kind = 'PLACE_STATE' AND contextTitle = '位置状态' ORDER BY at DESC, id DESC LIMIT 1")
     suspend fun lastPlaceState(): EventRecordEntity?
+
+    /**
+     * 最近一次状态变为“在家”之后的第一条位置状态记录，这一轮外出从它开始。
+     * 离开公司直接回到家时前一条状态是“在公司”，只看最近一条记录会找不到外出的起点。没有时为 null。
+     */
+    @Query(
+        "SELECT * FROM event_record WHERE kind = 'PLACE_STATE' AND contextTitle = '位置状态' " +
+            "AND at > (SELECT MAX(at) FROM event_record WHERE kind = 'PLACE_STATE' AND contextTitle = '位置状态' AND result = '在家') " +
+            "ORDER BY at, id LIMIT 1",
+    )
+    suspend fun firstAwayFromHome(): EventRecordEntity?
 }

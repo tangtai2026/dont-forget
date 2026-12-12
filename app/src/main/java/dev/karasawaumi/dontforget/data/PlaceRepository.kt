@@ -81,6 +81,20 @@ class PlaceRepository(
         }
     }
 
+    /**
+     * 当前连接的 WiFi 的名称。没有连接 WiFi、读取名称需要的权限或定位没有具备时返回 null，调用方不要保存。
+     */
+    fun currentWifiSsid(): String? {
+        val manager = context.getSystemService(android.net.wifi.WifiManager::class.java) ?: return null
+        val ssid = try {
+            manager.connectionInfo?.ssid
+        } catch (_: SecurityException) {
+            null
+        } ?: return null
+        // 连接时名称带一对双引号；没有连接时是 <unknown ssid>。
+        return ssid.removeSurrounding("\"").takeIf { it.isNotBlank() && !it.startsWith("<") }
+    }
+
     private companion object {
         val RECENT_NANOS = 60L * 1_000_000_000
         const val REQUEST_TIMEOUT_MS = 15_000L
