@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import dev.karasawaumi.dontforget.checklist.builtInChecklists
 import dev.karasawaumi.dontforget.ui.ChecklistScreen
 import dev.karasawaumi.dontforget.ui.HomeScreen
+import dev.karasawaumi.dontforget.ui.SettingsScreen
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -24,17 +25,27 @@ class MainActivity : ComponentActivity() {
                 Surface {
                     // 当前打开的情境编号，为空时显示首页。
                     var openedContextId by rememberSaveable { mutableStateOf<String?>(null) }
+                    // 是否显示设置页。设置页和清单页不会同时打开。
+                    var showSettings by rememberSaveable { mutableStateOf(false) }
                     val opened = builtInChecklists.firstOrNull { it.contextId == openedContextId }
 
-                    BackHandler(enabled = opened != null) { openedContextId = null }
+                    BackHandler(enabled = opened != null || showSettings) {
+                        openedContextId = null
+                        showSettings = false
+                    }
 
-                    if (opened == null) {
-                        HomeScreen(onOpenChecklist = { openedContextId = it })
-                    } else {
-                        ChecklistScreen(
+                    when {
+                        opened != null -> ChecklistScreen(
                             contextId = opened.contextId,
                             title = opened.title,
                             onBack = { openedContextId = null },
+                        )
+
+                        showSettings -> SettingsScreen(onBack = { showSettings = false })
+
+                        else -> HomeScreen(
+                            onOpenChecklist = { openedContextId = it },
+                            onOpenSettings = { showSettings = true },
                         )
                     }
                 }
