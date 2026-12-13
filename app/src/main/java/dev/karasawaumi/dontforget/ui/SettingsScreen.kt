@@ -170,7 +170,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
             item {
                 TestNotificationRow(onSend = { contextId, title ->
-                    reminderRepository.remind(contextId, title, reason = "手动测试")
+                    reminderRepository.remind(contextId, title, reason = "手动测试", delay = false)
                 })
             }
 
