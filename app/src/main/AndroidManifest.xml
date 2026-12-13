@@ -76,6 +76,11 @@
             android:name=".logic.TimeAlarmReceiver"
             android:exported="false" />
 
+        <!-- 每隔一段时间检查日历里的行程事件。 -->
+        <receiver
+            android:name=".logic.TripCheckReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".logic.BootReceiver"
             android:exported="false">

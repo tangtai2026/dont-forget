@@ -3,6 +3,7 @@ package dev.karasawaumi.dontforget.data
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
+import dev.karasawaumi.dontforget.logic.DEFAULT_TRIP_KEYWORDS
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
@@ -12,7 +13,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EventRecordEntity::class,
         PlaceEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -124,6 +125,14 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `place` ADD COLUMN `wifiSsid` TEXT")
+            }
+        }
+
+        /** 第 8 版增加了行程关键词，以及提醒记录里合并进来的情境。 */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `settings` ADD COLUMN `tripKeywords` TEXT NOT NULL DEFAULT '$DEFAULT_TRIP_KEYWORDS'")
+                db.execSQL("ALTER TABLE `reminder_record` ADD COLUMN `mergedContextIds` TEXT")
             }
         }
     }

@@ -47,10 +47,19 @@ class TimeAlarmScheduler(private val context: Context) {
                 manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
             }
         }
+        // 检查日历里的行程事件（规格文档第 3.4 节）。间隔短于 15 分钟的重复闹钟会被系统改成一小时，所以取 15 分钟。
+        val tripCheck = PendingIntent.getBroadcast(
+            context,
+            100,
+            Intent(context, TripCheckReceiver::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        manager.setInexactRepeating(AlarmManager.RTC_WAKEUP, now + TRIP_CHECK_INTERVAL_MS, TRIP_CHECK_INTERVAL_MS, tripCheck)
     }
 
     private companion object {
         val DAY_MILLIS = 24 * 60 * 60 * 1000L
+        val TRIP_CHECK_INTERVAL_MS = 15 * 60 * 1000L
     }
 }
 

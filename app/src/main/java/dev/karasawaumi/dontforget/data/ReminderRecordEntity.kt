@@ -26,6 +26,8 @@ data class ReminderRecordEntity(
     /** 用户处理这一轮的时间，还没有处理时为空。 */
     val handledAt: Long? = null,
     val handling: Handling? = null,
+    /** 合并进这一轮提醒的其他情境的编号，用逗号分隔。没有合并时为空。 */
+    val mergedContextIds: String? = null,
 )
 
 @Dao
@@ -33,6 +35,20 @@ interface ReminderRecordDao {
 
     @Insert
     suspend fun insert(record: ReminderRecordEntity): Long
+
+    /** 这些情境中最近的一轮还没有处理的提醒。 */
+    @Query(
+        "SELECT * FROM reminder_record WHERE contextId IN (:contextIds) AND handledAt IS NULL " +
+            "ORDER BY triggeredAt DESC LIMIT 1",
+    )
+    suspend fun latestUnhandled(contextIds: List<String>): ReminderRecordEntity?
+
+    /** 把另一个情境合并进一轮还没有处理的提醒。 */
+    @Query(
+        "UPDATE reminder_record SET mergedContextIds = :mergedContextIds, contextTitle = :title, reason = :reason " +
+            "WHERE id = :id AND handledAt IS NULL",
+    )
+    suspend fun merge(id: Long, mergedContextIds: String, title: String, reason: String)
 
     /** 结束这一轮：记录处理方式和时间。 */
     @Query(

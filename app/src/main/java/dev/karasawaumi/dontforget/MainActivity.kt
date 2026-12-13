@@ -54,7 +54,10 @@ class MainActivity : ComponentActivity() {
 
     /** 用户在首页点了日历的“授权”之后申请读取日历的权限。 */
     private val requestCalendarPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            // 拿到日历权限后马上检查一次，不用等下一次定时检查。
+            (applicationContext as DontForgetApp).tripChecker.check()
+        }
 
     private fun requestLocationPermission() {
         if (!hasForegroundLocationPermission(this)) {

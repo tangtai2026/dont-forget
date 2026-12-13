@@ -45,6 +45,12 @@ import dev.karasawaumi.dontforget.data.ChecklistItemEntity
 import dev.karasawaumi.dontforget.logic.CalendarEvent
 import dev.karasawaumi.dontforget.logic.eventTimeText
 import dev.karasawaumi.dontforget.logic.eventTitle
+import dev.karasawaumi.dontforget.logic.contextIds
+import dev.karasawaumi.dontforget.logic.mergeItems
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.first
 
 /** 规格文档第 6.4 节：每份清单的建议项数。超过时提示精简，不阻止继续添加。 */
 internal const val RECOMMENDED_ITEM_COUNT = 7
@@ -73,6 +79,20 @@ fun ChecklistScreen(contextId: String, title: String, onBack: () -> Unit) {
     val latestRound by application.reminderRepository
         .observeLatestRound(contextId)
         .collectAsStateWithLifecycle(initialValue = null)
+    // 规格文档第 3.4 节：行程情境与日常情境合并提醒时，这一轮把几份清单合成一份显示。
+    // 合并只发生在行程情境和日常情境之间，所以要看这两个情境最近的一轮提醒。
+    val tripRound by application.reminderRepository.observeLatestRound(ContextIds.TRIP)
+        .collectAsStateWithLifecycle(initialValue = null)
+    val mergedRound = listOfNotNull(latestRound, tripRound).firstOrNull {
+        it.handling == null && it.mergedContextIds != null && contextId in it.contextIds()
+    }
+    val mergedItems by produceState<List<ChecklistItemEntity>>(initialValue = emptyList(), mergedRound?.id, contextId) {
+        value = if (mergedRound == null) emptyList() else {
+            mergeItems(mergedRound.contextIds().map { repository.observeItems(it).first() }, name = { it.title })
+        }
+    }
+    // 显示用的清单项：合并提醒时是合并后的清单，编辑时仍是这个情境自己的清单。
+    val shownItems = if (!editing && mergedItems.isNotEmpty()) mergedItems else items
     // 起床清单下方的今日日程（规格文档第 6.3 节）。没有日历权限或今天没有日程时不显示。
     val hasCalendarPermission = contextId == ContextIds.WAKE && application.calendarRepository.hasPermission()
     var events by remember { mutableStateOf<List<CalendarEvent>>(emptyList()) }
@@ -117,7 +137,16 @@ fun ChecklistScreen(contextId: String, title: String, onBack: () -> Unit) {
                     )
                 }
             }
-            items(items, key = { it.id }) { item ->
+            if (!editing && mergedItems.isNotEmpty()) {
+                item(key = "merged_note") {
+                    Text(
+                        text = "这一轮把 ${mergedRound?.contextTitle} 的清单合并成了一份，重复的清单项只保留一份。",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            items(shownItems, key = { it.id }) { item ->
                 if (editing) {
                     EditableItemRow(
                         item = item,

@@ -25,6 +25,8 @@ import dev.karasawaumi.dontforget.checklist.builtInChecklists
 import dev.karasawaumi.dontforget.data.ContextSettingEntity
 import dev.karasawaumi.dontforget.data.PlaceIds
 import dev.karasawaumi.dontforget.data.withDay
+import dev.karasawaumi.dontforget.logic.DEFAULT_TRIP_KEYWORDS
+import dev.karasawaumi.dontforget.logic.parseKeywords
 
 /** 正在编辑的设置项。 */
 private data class Editing(
@@ -43,6 +45,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     val contextSettings by repository.observeContextSettings()
         .collectAsStateWithLifecycle(initialValue = emptyMap())
     var editing by remember { mutableStateOf<Editing?>(null) }
+    var editingKeywords by remember { mutableStateOf(false) }
     val openEditor: EditRequest = { title, type, onConfirm ->
         editing = Editing(title, type, onConfirm)
     }
@@ -157,6 +160,10 @@ fun SettingsScreen(onBack: () -> Unit) {
 
             item { SectionHeader("通知") }
             item {
+                // 规格文档第 3.4 节：日程标题包含这些关键词之一时视为行程事件。
+                ValueRow(label = "行程关键词", value = parseKeywords(current.tripKeywords).joinToString("、")) { editingKeywords = true }
+            }
+            item {
                 ToggleRow("延迟投递", current.delayedDelivery) { enabled ->
                     repository.updateSettings { it.copy(delayedDelivery = enabled) }
                 }
@@ -202,6 +209,17 @@ fun SettingsScreen(onBack: () -> Unit) {
             onConfirm = { value ->
                 target.onConfirm(value)
                 editing = null
+            },
+        )
+    }
+    if (editingKeywords) {
+        TextInputDialog(
+            title = "行程关键词",
+            initial = settings?.tripKeywords ?: DEFAULT_TRIP_KEYWORDS,
+            onDismiss = { editingKeywords = false },
+            onConfirm = { value ->
+                repository.updateSettings { it.copy(tripKeywords = value.trim()) }
+                editingKeywords = false
             },
         )
     }

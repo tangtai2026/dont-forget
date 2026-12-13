@@ -20,11 +20,16 @@ class CalendarRepository(private val context: Context) {
             PackageManager.PERMISSION_GRANTED
 
     /** 今天的全部日程，按时间先后排列。没有权限或读取失败时返回空列表。 */
-    suspend fun todayEvents(): List<CalendarEvent> = withContext(Dispatchers.IO) {
-        if (!hasPermission()) return@withContext emptyList()
+    suspend fun todayEvents(): List<CalendarEvent> {
         val now = System.currentTimeMillis()
         val start = dayStart(now)
         val end = Calendar.getInstance().apply { timeInMillis = start; add(Calendar.DAY_OF_YEAR, 1) }.timeInMillis
+        return eventsBetween(start, end)
+    }
+
+    /** 开始时间在 start 到 end 之间的日程，按时间先后排列。没有权限或读取失败时返回空列表。 */
+    suspend fun eventsBetween(start: Long, end: Long): List<CalendarEvent> = withContext(Dispatchers.IO) {
+        if (!hasPermission()) return@withContext emptyList()
         try {
             context.contentResolver.query(
                 CalendarContract.Instances.CONTENT_URI.buildUpon()

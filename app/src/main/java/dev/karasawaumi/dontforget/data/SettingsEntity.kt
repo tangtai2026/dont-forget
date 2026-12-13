@@ -2,6 +2,7 @@ package dev.karasawaumi.dontforget.data
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import dev.karasawaumi.dontforget.logic.DEFAULT_TRIP_KEYWORDS
 
 /**
  * 全部通用设置，保存在 id 为 1 的一行里。
@@ -36,4 +37,6 @@ data class SettingsEntity(
     val stillnessDebounceMinutes: Int = 5,
     /** 延迟投递，默认开启。 */
     val delayedDelivery: Boolean = true,
+    /** 行程关键词，日程标题包含其中任何一个时视为行程事件（规格文档第 3.4 节）。 */
+    val tripKeywords: String = DEFAULT_TRIP_KEYWORDS,
 )

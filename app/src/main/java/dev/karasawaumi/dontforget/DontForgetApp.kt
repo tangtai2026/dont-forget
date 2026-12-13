@@ -12,6 +12,7 @@ import dev.karasawaumi.dontforget.delivery.ReminderRepository
 import dev.karasawaumi.dontforget.logic.BedtimeSignals
 import dev.karasawaumi.dontforget.logic.PlaceMonitor
 import dev.karasawaumi.dontforget.logic.SignalService
+import dev.karasawaumi.dontforget.logic.TripChecker
 import dev.karasawaumi.dontforget.logic.TimeAlarmScheduler
 import dev.karasawaumi.dontforget.logic.TriggerHandler
 import kotlinx.coroutines.launch
@@ -49,6 +50,9 @@ class DontForgetApp : Application() {
     lateinit var calendarRepository: CalendarRepository
         private set
 
+    lateinit var tripChecker: TripChecker
+        private set
+
     lateinit var bedtimeSignals: BedtimeSignals
         private set
 
@@ -63,6 +67,7 @@ class DontForgetApp : Application() {
         database = Room.databaseBuilder(this, AppDatabase::class.java, "dont-forget.db")
             .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
             .addMigrations(AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7)
+            .addMigrations(AppDatabase.MIGRATION_7_8)
             .build()
         reminderRepository = ReminderRepository(database, this, appScope)
         alarmScheduler = TimeAlarmScheduler(this)
@@ -76,6 +81,9 @@ class DontForgetApp : Application() {
         placeRepository = PlaceRepository(database, this, appScope)
         placeRepository.initialize()
         placeMonitor = PlaceMonitor(this, database, placeRepository, settingsRepository, reminderRepository, appScope)
+        // 应用启动时检查一次日历，之后由固定间隔的检查接上。
+        tripChecker = TripChecker(this, database, calendarRepository, reminderRepository, appScope)
+        tripChecker.check()
         // 应用启动和设置变化时重新安排闹钟，所以手机重启后闹钟也能恢复。
         appScope.launch {
             settingsRepository.observeSettings().collect { alarmScheduler.scheduleAll(it) }
