@@ -222,7 +222,7 @@ fun ChecklistScreen(contextId: String, title: String, onBack: () -> Unit) {
                         if (unfinishedExpanded) {
                             pending.forEach { entry ->
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
@@ -376,7 +376,7 @@ private fun CountTag(count: Int) {
             text = "$count",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
     }
 }
