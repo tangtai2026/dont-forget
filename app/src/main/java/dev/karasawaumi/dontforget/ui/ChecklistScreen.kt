@@ -10,12 +10,16 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,8 +39,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.karasawaumi.dontforget.DontForgetApp
+import dev.karasawaumi.dontforget.checklist.ContextIds
 import dev.karasawaumi.dontforget.checklist.builtInContextIds
 import dev.karasawaumi.dontforget.data.ChecklistItemEntity
+import dev.karasawaumi.dontforget.logic.CalendarEvent
+import dev.karasawaumi.dontforget.logic.eventTimeText
+import dev.karasawaumi.dontforget.logic.eventTitle
 
 /** 规格文档第 6.4 节：每份清单的建议项数。超过时提示精简，不阻止继续添加。 */
 internal const val RECOMMENDED_ITEM_COUNT = 7
@@ -61,9 +69,22 @@ fun ChecklistScreen(contextId: String, title: String, onBack: () -> Unit) {
     // 是否处于编辑状态。编辑状态下点击一行不再勾选，而是显示修改和删除。
     var editing by rememberSaveable { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<ChecklistDialog?>(null) }
-    val latestRound by (LocalContext.current.applicationContext as DontForgetApp).reminderRepository
+    val application = LocalContext.current.applicationContext as DontForgetApp
+    val latestRound by application.reminderRepository
         .observeLatestRound(contextId)
         .collectAsStateWithLifecycle(initialValue = null)
+    // 起床清单下方的今日日程（规格文档第 6.3 节）。没有日历权限或今天没有日程时不显示。
+    val hasCalendarPermission = contextId == ContextIds.WAKE && application.calendarRepository.hasPermission()
+    var events by remember { mutableStateOf<List<CalendarEvent>>(emptyList()) }
+    // 每次回到前台时重新读取，用户从日历返回后日程会跟着更新。
+    var resumeKey by remember { mutableStateOf(0) }
+    LifecycleResumeEffect(Unit) {
+        resumeKey++
+        onPauseOrDispose { }
+    }
+    LaunchedEffect(hasCalendarPermission, resumeKey) {
+        if (hasCalendarPermission) events = application.calendarRepository.todayEvents()
+    }
 
     Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -120,6 +141,26 @@ fun ChecklistScreen(contextId: String, title: String, onBack: () -> Unit) {
                         onClick = { dialog = ChecklistDialog.DeleteContext(contextId, title) },
                         modifier = Modifier.padding(horizontal = 8.dp),
                     ) { Text(text = "删除情境") }
+                }
+            }
+            // 日程只用于查看：不能勾选，也不算进清单项的数量。
+            if (hasCalendarPermission && events.isNotEmpty()) {
+                item(key = "events_header") {
+                    Text(
+                        text = "今日日程",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+                itemsIndexed(events, key = { index, _ -> "event_$index" }) { _, event ->
+                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        Text(
+                            text = eventTimeText(event),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.width(140.dp),
+                        )
+                        Text(text = eventTitle(event), style = MaterialTheme.typography.bodyLarge)
+                    }
                 }
             }
         }

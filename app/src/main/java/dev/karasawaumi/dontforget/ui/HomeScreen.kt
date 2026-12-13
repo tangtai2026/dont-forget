@@ -36,6 +36,7 @@ fun HomeScreen(
     onOpenJudgments: () -> Unit,
     onRequestActivityPermission: () -> Unit,
     onRequestLocationPermission: () -> Unit,
+    onRequestCalendarPermission: () -> Unit,
 ) {
     val repository = (LocalContext.current.applicationContext as DontForgetApp).checklistRepository
     val contexts by repository.observeContexts()
@@ -46,10 +47,12 @@ fun HomeScreen(
     var notificationsEnabled by remember { mutableStateOf(AppNotifications.areEnabled(context)) }
     var activityPermissionGranted by remember { mutableStateOf(hasActivityRecognitionPermission(context)) }
     var backgroundLocationGranted by remember { mutableStateOf(hasBackgroundLocationPermission(context)) }
+    var calendarGranted by remember { mutableStateOf((context.applicationContext as DontForgetApp).calendarRepository.hasPermission()) }
     LifecycleResumeEffect(Unit) {
         notificationsEnabled = AppNotifications.areEnabled(context)
         activityPermissionGranted = hasActivityRecognitionPermission(context)
         backgroundLocationGranted = hasBackgroundLocationPermission(context)
+        calendarGranted = (context.applicationContext as DontForgetApp).calendarRepository.hasPermission()
         onPauseOrDispose { }
     }
 
@@ -95,6 +98,18 @@ fun HomeScreen(
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = onRequestLocationPermission) { Text(text = "授权") }
+            }
+        }
+        // 规格文档第 4.3 节：没有日历权限时，行程情境只能手动打开；起床清单也不显示当天日程。
+        if (!calendarGranted) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp)) {
+                Text(
+                    text = "没有日历权限，起床清单不显示当天日程，出远门和到达目的地的清单只能手动打开。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onRequestCalendarPermission) { Text(text = "授权") }
             }
         }
         LazyColumn {

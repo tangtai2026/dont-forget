@@ -3,6 +3,7 @@ package dev.karasawaumi.dontforget
 import android.app.Application
 import androidx.room.Room
 import dev.karasawaumi.dontforget.data.AppDatabase
+import dev.karasawaumi.dontforget.data.CalendarRepository
 import dev.karasawaumi.dontforget.data.ChecklistRepository
 import dev.karasawaumi.dontforget.data.PlaceRepository
 import dev.karasawaumi.dontforget.data.SettingsRepository
@@ -45,6 +46,9 @@ class DontForgetApp : Application() {
     lateinit var placeMonitor: PlaceMonitor
         private set
 
+    lateinit var calendarRepository: CalendarRepository
+        private set
+
     lateinit var bedtimeSignals: BedtimeSignals
         private set
 
@@ -68,6 +72,7 @@ class DontForgetApp : Application() {
         checklistRepository.initialize()
         settingsRepository = SettingsRepository(database, appScope)
         settingsRepository.initialize()
+        calendarRepository = CalendarRepository(this)
         placeRepository = PlaceRepository(database, this, appScope)
         placeRepository.initialize()
         placeMonitor = PlaceMonitor(this, database, placeRepository, settingsRepository, reminderRepository, appScope)

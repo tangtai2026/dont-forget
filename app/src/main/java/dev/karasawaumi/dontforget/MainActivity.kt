@@ -52,6 +52,10 @@ class MainActivity : ComponentActivity() {
     private val requestBackgroundLocation =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { onLocationPermissionResult() }
 
+    /** 用户在首页点了日历的“授权”之后申请读取日历的权限。 */
+    private val requestCalendarPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     private fun requestLocationPermission() {
         if (!hasForegroundLocationPermission(this)) {
             requestForegroundLocation.launch(
@@ -136,6 +140,9 @@ class MainActivity : ComponentActivity() {
                                 requestActivityPermission.launch(Manifest.permission.ACTIVITY_RECOGNITION)
                             },
                             onRequestLocationPermission = { requestLocationPermission() },
+                            onRequestCalendarPermission = {
+                                requestCalendarPermission.launch(Manifest.permission.READ_CALENDAR)
+                            },
                         )
                     }
                 }
