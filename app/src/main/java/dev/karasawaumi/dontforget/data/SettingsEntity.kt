@@ -37,6 +37,10 @@ data class SettingsEntity(
     val stillnessDebounceMinutes: Int = 5,
     /** 延迟投递，默认开启。 */
     val delayedDelivery: Boolean = true,
+    /** 静默运行：只记录判断，不发送通知。新安装后开启（规格文档第 8 节）。 */
+    val quietRun: Boolean = true,
+    /** 这一次静默运行的开始时刻。0 表示还没有开始，应用启动时写入当前时间。 */
+    val quietRunStartAt: Long = 0,
     /** 行程关键词，日程标题包含其中任何一个时视为行程事件（规格文档第 3.4 节）。 */
     val tripKeywords: String = DEFAULT_TRIP_KEYWORDS,
 )

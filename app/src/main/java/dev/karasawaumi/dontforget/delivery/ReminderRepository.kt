@@ -13,6 +13,7 @@ import dev.karasawaumi.dontforget.logic.JudgmentRules
 import dev.karasawaumi.dontforget.logic.contextIds
 import dev.karasawaumi.dontforget.logic.isMergeable
 import dev.karasawaumi.dontforget.logic.nightStart
+import dev.karasawaumi.dontforget.logic.QuietRunRules
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -41,6 +42,10 @@ class ReminderRepository(
      */
     fun remind(contextId: String, title: String, reason: String, delay: Boolean = true) {
         scope.launch {
+            // 规格文档第 8.2 节：静默运行期间只记录判断，所有通知都不发出。判断记录已经由调用方写入。
+            if (QuietRunRules.suppressesNotifications((database.settingsDao().getSettings() ?: SettingsEntity()).quietRun)) {
+                return@launch
+            }
             val now = System.currentTimeMillis()
             // 规格文档第 3.4 节：行程情境与日常情境同时发生时合并为一份清单，只保留原来那一条通知。
             val partnerIds = if (contextId == ContextIds.TRIP) dailyContextIds else listOf(ContextIds.TRIP)

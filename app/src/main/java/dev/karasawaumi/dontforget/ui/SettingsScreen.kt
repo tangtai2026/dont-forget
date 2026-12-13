@@ -169,6 +169,9 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
             }
             item {
+                ToggleRow("静默运行", current.quietRun) { enabled -> repository.setQuietRun(enabled) }
+            }
+            item {
                 TestNotificationRow(onSend = { contextId, title ->
                     reminderRepository.remind(contextId, title, reason = "手动测试", delay = false)
                 })

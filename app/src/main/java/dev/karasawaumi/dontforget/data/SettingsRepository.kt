@@ -44,6 +44,20 @@ class SettingsRepository(
         }
     }
 
+    /** 开启或关闭静默运行。重新开启时，静默运行期从现在重新计算。 */
+    fun setQuietRun(enabled: Boolean) {
+        scope.launch {
+            val current = dao.getSettings() ?: SettingsEntity()
+            dao.upsert(
+                current.copy(
+                    quietRun = enabled,
+                    // 关闭时保留原来的开始时刻，重新开启时才改为当前时间。
+                    quietRunStartAt = if (enabled) System.currentTimeMillis() else current.quietRunStartAt,
+                ),
+            )
+        }
+    }
+
     /** 表中没有数据时，为八个情境写入默认的开关和适用星期。 */
     fun initialize() {
         scope.launch {
@@ -56,6 +70,11 @@ class SettingsRepository(
                     )
                 },
             )
+        }
+        // 规格文档第 8.2 节：静默运行期从首次启动开始计算。
+        scope.launch {
+            val settings = dao.getSettings() ?: SettingsEntity()
+            if (settings.quietRunStartAt == 0L) dao.upsert(settings.copy(quietRunStartAt = System.currentTimeMillis()))
         }
     }
 }

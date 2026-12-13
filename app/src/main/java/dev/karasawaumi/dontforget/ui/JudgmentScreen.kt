@@ -68,7 +68,7 @@ fun JudgmentScreen(onBack: () -> Unit) {
 
 /** 一条判断记录：时间、情境、原因、用户的标记，以及“对”“不对”两个按钮。 */
 @Composable
-private fun JudgmentRow(record: EventRecordEntity, onMark: (Mark) -> Unit) {
+internal fun JudgmentRow(record: EventRecordEntity, onMark: (Mark) -> Unit) {
     val markText = when (record.mark) {
         Mark.CORRECT -> "已标记对"
         Mark.WRONG -> "已标记不对"

@@ -113,6 +113,8 @@ fun HomeScreen(
             }
         }
         LazyColumn {
+            // 规格文档第 8 节：静默运行期间显示今天的判断记录，期满后显示准确率。
+            item(key = "quiet_run") { QuietRunSection() }
             items(contexts, key = { it.contextId }) { context ->
                 Text(
                     text = context.title,
