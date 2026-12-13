@@ -74,7 +74,8 @@ class SettingsRepository(
         // 规格文档第 8.2 节：静默运行期从首次启动开始计算。
         scope.launch {
             val settings = dao.getSettings() ?: SettingsEntity()
-            if (settings.quietRunStartAt == 0L) dao.upsert(settings.copy(quietRunStartAt = System.currentTimeMillis()))
+            // 升级上来的安装静默运行是关闭的，不写入开始时刻，用户重新开启时再写入。
+            if (settings.quietRun && settings.quietRunStartAt == 0L) dao.upsert(settings.copy(quietRunStartAt = System.currentTimeMillis()))
         }
     }
 }

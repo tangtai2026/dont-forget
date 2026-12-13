@@ -37,7 +37,7 @@ data class SettingsEntity(
     val stillnessDebounceMinutes: Int = 5,
     /** 延迟投递，默认开启。 */
     val delayedDelivery: Boolean = true,
-    /** 静默运行：只记录判断，不发送通知。新安装后开启（规格文档第 8 节）。 */
+    /** 静默运行：只记录判断，不发送通知。新安装后开启（规格文档第 8 节）；升级上来的安装默认关闭。 */
     val quietRun: Boolean = true,
     /** 这一次静默运行的开始时刻。0 表示还没有开始，应用启动时写入当前时间。 */
     val quietRunStartAt: Long = 0,

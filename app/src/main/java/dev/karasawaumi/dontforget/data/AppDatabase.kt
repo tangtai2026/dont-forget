@@ -146,11 +146,23 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        /** 第 10 版增加了静默运行。开始时刻为 0，应用启动时写入当前时间。 */
+        /**
+         * 第 10 版增加了静默运行。静默运行只对新安装默认开启：升级上来的安装保持原来的提醒，开关为关闭。
+         * 还没有设置行时补一行默认值，否则会按新安装的默认值处理。开始时刻为 0。
+         */
         val MIGRATION_9_10 = object : Migration(9, 10) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE `settings` ADD COLUMN `quietRun` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `settings` ADD COLUMN `quietRun` INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE `settings` ADD COLUMN `quietRunStartAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "INSERT INTO `settings` (" +
+                        "`id`, `wakeEarliestMinutes`, `leaveOfficeFallbackMinutes`, `leaveHomeFallbackEnabled`, " +
+                        "`leaveHomeFallbackMinutes`, `bedtimePrepMinutes`, `sleepDeadlineMinutes`, `lunchStartMinutes`, " +
+                        "`lunchEndMinutes`, `homeArrivalWaitMinutes`, `locationDebounceMinutes`, `wifiDebounceSeconds`, " +
+                        "`stillnessDebounceMinutes`, `delayedDelivery`, `quietRun`, `quietRunStartAt`, `tripKeywords`) " +
+                        "SELECT 1, 360, 1140, 0, 480, 1350, 1410, 720, 840, 10, 2, 30, 5, 1, 0, 0, '$DEFAULT_TRIP_KEYWORDS' " +
+                        "WHERE NOT EXISTS (SELECT 1 FROM `settings`)",
+                )
             }
         }
     }
