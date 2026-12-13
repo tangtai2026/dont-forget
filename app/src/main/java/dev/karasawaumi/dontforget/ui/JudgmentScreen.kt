@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,8 +38,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.karasawaumi.dontforget.DontForgetApp
 import dev.karasawaumi.dontforget.data.EventRecordEntity
+import dev.karasawaumi.dontforget.data.Handling
 import dev.karasawaumi.dontforget.data.Mark
 import dev.karasawaumi.dontforget.logic.QuietRunRules
+import dev.karasawaumi.dontforget.logic.ReminderStats
 import dev.karasawaumi.dontforget.logic.dayStart
 import kotlinx.coroutines.launch
 
@@ -47,6 +50,8 @@ import kotlinx.coroutines.launch
 fun JudgmentScreen(onBack: () -> Unit) {
     val app = LocalContext.current.applicationContext as DontForgetApp
     val records by app.database.eventRecordDao().observeJudgments()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val reminders by app.database.reminderRecordDao().observeAll()
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val coroutineScope = rememberCoroutineScope()
     val onMark: (EventRecordEntity, Mark) -> Unit = { record, mark ->
@@ -79,6 +84,10 @@ fun JudgmentScreen(onBack: () -> Unit) {
         } else {
             LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
                 item(key = "accuracy") { AccuracyCard(marks = records.map { it.mark }) }
+                // 有提醒记录或已标记的判断之后，显示规格文档第 2 节的三个比例。
+                if (reminders.isNotEmpty() || records.any { it.mark != null }) {
+                    item(key = "stats") { ReminderStatsCard(handlings = reminders.map { it.handling }, marks = records.map { it.mark }) }
+                }
                 groups.forEach { (day, dayRecords) ->
                     item(key = "day_$day") { DayHead(text = dayLabel(day, now)) }
                     item(key = "card_$day") {
@@ -129,6 +138,38 @@ internal fun AccuracyCard(marks: List<Mark?>, modifier: Modifier = Modifier) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+/** 提醒统计卡片（规格文档第 2 节）：处理率、跳过率和误报率。漏报没有留下记录，无法统计。 */
+@Composable
+private fun ReminderStatsCard(handlings: List<Handling?>, marks: List<Mark?>) {
+    val text2 = MaterialTheme.colorScheme.onSurfaceVariant
+    AppCard(modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Stat(value = ReminderStats.handledRatio(handlings), label = "处理率")
+            Stat(value = ReminderStats.skippedRatio(handlings), label = "跳过率")
+            Stat(value = ReminderStats.falseAlarmRatio(marks), label = "误报率")
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "共提醒 ${handlings.size} 次。误报率按已标记的判断计算。",
+            style = MaterialTheme.typography.bodySmall,
+            color = text2,
+        )
+    }
+}
+
+/** 统计卡片里的一项：大字是比例，下面是名称。还没有数据时显示“—”。 */
+@Composable
+private fun RowScope.Stat(value: Double?, label: String) {
+    Column(modifier = Modifier.weight(1f)) {
+        Text(
+            text = if (value == null) "—" else percent(value),
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Text(text = label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

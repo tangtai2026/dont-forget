@@ -60,4 +60,8 @@ interface ReminderRecordDao {
     /** 一个情境最近的一次提醒。 */
     @Query("SELECT * FROM reminder_record WHERE contextId = :contextId ORDER BY triggeredAt DESC, id DESC LIMIT 1")
     fun observeLatest(contextId: String): Flow<ReminderRecordEntity?>
+
+    /** 全部提醒记录，用来统计处理率和跳过率。 */
+    @Query("SELECT * FROM reminder_record")
+    fun observeAll(): Flow<List<ReminderRecordEntity>>
 }
