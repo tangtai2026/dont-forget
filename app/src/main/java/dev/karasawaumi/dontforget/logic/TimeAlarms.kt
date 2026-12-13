@@ -33,8 +33,8 @@ class TimeAlarmScheduler(private val context: Context) {
                 manager.cancel(pending)
                 return@forEach
             }
-            // 有身体活动权限时按熄屏和静置判断睡前，不需要在固定时间提醒。
-            if (trigger == TimeTrigger.BEDTIME_FALLBACK && hasActivityRecognitionPermission(context)) {
+            // 能判断手机是否静置时按熄屏和静置判断睡前，不需要在固定时间提醒。
+            if (trigger == TimeTrigger.BEDTIME_FALLBACK && canDetectStillness(context)) {
                 manager.cancel(pending)
                 return@forEach
             }
@@ -72,8 +72,8 @@ class TimeAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val name = intent.getStringExtra(EXTRA_TRIGGER)
         val trigger = TimeTrigger.entries.firstOrNull { it.name == name } ?: return
-        // 用户后来授予了身体活动权限，残留的闹钟不再提醒。
-        if (trigger == TimeTrigger.BEDTIME_FALLBACK && hasActivityRecognitionPermission(context)) return
+        // 后来能判断手机是否静置了（例如用户授予了身体活动权限），残留的闹钟不再提醒。
+        if (trigger == TimeTrigger.BEDTIME_FALLBACK && canDetectStillness(context)) return
         val pending = goAsync()
         (context.applicationContext as DontForgetApp).triggerHandler.onTimeReached(trigger) { pending.finish() }
     }

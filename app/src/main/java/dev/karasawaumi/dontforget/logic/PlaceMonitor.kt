@@ -520,6 +520,12 @@ class PlaceMonitor(
             return
         }
         if (!hasForegroundLocationPermission(context)) return
+        // 设备上没有可用的 Google Play 服务时没有地理围栏。不向它注册，否则系统会提示用户去启用它。
+        if (!hasPlayServices(context)) {
+            geofenceUnavailable = true
+            startPolling()
+            return
+        }
         val pending = geofenceIntent()
         fun geofence(id: String, place: PlaceEntity) = Geofence.Builder()
             .setRequestId(id)

@@ -98,9 +98,10 @@ class BedtimeSignals(
         requestActivityUpdates()
     }
 
-    /** 有身体活动权限时，订阅身体活动的变化，用来知道手机有没有移动。 */
+    /** 能判断手机是否静置时，订阅身体活动的变化，用来知道手机有没有移动。 */
     private fun requestActivityUpdates() {
-        if (!hasActivityRecognitionPermission(context)) return
+        // 设备上没有可用的 Google Play 服务时不订阅：请求不会成功，还会让系统提示用户去启用它。
+        if (!canDetectStillness(context)) return
         val updates = PendingIntent.getBroadcast(
             context,
             REQUEST_ACTIVITY_UPDATES,

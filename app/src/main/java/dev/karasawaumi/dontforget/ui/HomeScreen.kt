@@ -44,12 +44,13 @@ import dev.karasawaumi.dontforget.DontForgetApp
 import dev.karasawaumi.dontforget.delivery.AppNotifications
 import dev.karasawaumi.dontforget.data.ContextEntity
 import dev.karasawaumi.dontforget.data.SettingsEntity
+import dev.karasawaumi.dontforget.logic.canDetectStillness
 import dev.karasawaumi.dontforget.logic.hasActivityRecognitionPermission
 import dev.karasawaumi.dontforget.logic.hasBackgroundLocationPermission
 import dev.karasawaumi.dontforget.ui.theme.LocalExtraColors
 
 /** 一项还没有开启的权限：名称、它的用处，以及点了“授权”之后要做的事。 */
-private data class PermissionHint(val title: String, val reason: String, val onRequest: () -> Unit)
+private data class PermissionHint(val title: String, val reason: String, val onRequest: (() -> Unit)?)
 
 /**
  * 首页：顶栏下面是状态、权限提示和“今天的判断”，再往下是两列的情境卡片，点击情境进入它的清单。
@@ -79,12 +80,12 @@ fun HomeScreen(
     val context = LocalContext.current
     // 每次回到前台时重新检查，用户从系统设置返回后提示会跟着更新。
     var notificationsEnabled by remember { mutableStateOf(AppNotifications.areEnabled(context)) }
-    var activityPermissionGranted by remember { mutableStateOf(hasActivityRecognitionPermission(context)) }
+    var stillnessDetectable by remember { mutableStateOf(canDetectStillness(context)) }
     var backgroundLocationGranted by remember { mutableStateOf(hasBackgroundLocationPermission(context)) }
     var calendarGranted by remember { mutableStateOf(application.calendarRepository.hasPermission()) }
     LifecycleResumeEffect(Unit) {
         notificationsEnabled = AppNotifications.areEnabled(context)
-        activityPermissionGranted = hasActivityRecognitionPermission(context)
+        stillnessDetectable = canDetectStillness(context)
         backgroundLocationGranted = hasBackgroundLocationPermission(context)
         calendarGranted = application.calendarRepository.hasPermission()
         onPauseOrDispose { }
@@ -95,8 +96,11 @@ fun HomeScreen(
             add(PermissionHint("通知", "用于显示清单提醒，请在系统设置中允许", onOpenNotificationSettings))
         }
         // 规格文档第 4.3 节：没有身体活动权限时，睡前情境改为在准备睡觉时间提醒。
-        if (!activityPermissionGranted) {
+        if (!hasActivityRecognitionPermission(context)) {
             add(PermissionHint("身体活动", "用于判断手机是否静置，建议开启", onRequestActivityPermission))
+        } else if (!stillnessDetectable) {
+            // 有权限但设备上没有可用的 Google Play 服务时，同样改为在准备睡觉时间提醒。这一项无法授权，不显示“授权”按钮。
+            add(PermissionHint("身体活动", "这台设备没有可用的 Google Play 服务，无法判断手机是否静置。睡前清单改为在准备睡觉时间提醒", null))
         }
         // 规格文档第 4.3 节：没有后台位置权限时，离开家无法判断，出门清单改为按出门兜底时间提醒。
         if (!backgroundLocationGranted) {
@@ -307,7 +311,8 @@ private fun PermissionCard(missing: List<PermissionHint>, expanded: Boolean, onT
                         Text(text = permission.reason, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    SoftButton(text = "授权", onClick = permission.onRequest)
+                    // 无法通过授权解决的事项不显示“授权”按钮。
+                    permission.onRequest?.let { SoftButton(text = "授权", onClick = it) }
                 }
             }
         }
