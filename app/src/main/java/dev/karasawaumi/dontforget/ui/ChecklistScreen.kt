@@ -1,6 +1,7 @@
 package dev.karasawaumi.dontforget.ui
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -44,6 +45,7 @@ import dev.karasawaumi.dontforget.checklist.builtInContextIds
 import dev.karasawaumi.dontforget.data.ChecklistItemEntity
 import dev.karasawaumi.dontforget.logic.CalendarEvent
 import dev.karasawaumi.dontforget.logic.eventTimeText
+import dev.karasawaumi.dontforget.data.unfinishedItems
 import dev.karasawaumi.dontforget.logic.eventTitle
 import dev.karasawaumi.dontforget.logic.contextIds
 import dev.karasawaumi.dontforget.logic.mergeItems
@@ -94,6 +96,12 @@ fun ChecklistScreen(contextId: String, title: String, onBack: () -> Unit) {
     // 显示用的清单项：合并提醒时是合并后的清单，编辑时仍是这个情境自己的清单。
     val shownItems = if (!editing && mergedItems.isNotEmpty()) mergedItems else items
     // 起床清单下方的今日日程（规格文档第 6.3 节）。没有日历权限或今天没有日程时不显示。
+    // 规格文档第 6.5 节：所有情境里被标记为未完成事项的清单项，下班清单会把还没有处理的列出来。
+    val unfinished by repository.observeUnfinished()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val contextList by repository.observeContexts().collectAsStateWithLifecycle(initialValue = emptyList())
+    val contextTitles = contextList.associate { it.contextId to it.title }
+    var unfinishedExpanded by rememberSaveable { mutableStateOf(false) }
     val hasCalendarPermission = contextId == ContextIds.WAKE && application.calendarRepository.hasPermission()
     var events by remember { mutableStateOf<List<CalendarEvent>>(emptyList()) }
     // 每次回到前台时重新读取，用户从日历返回后日程会跟着更新。
@@ -152,6 +160,7 @@ fun ChecklistScreen(contextId: String, title: String, onBack: () -> Unit) {
                         item = item,
                         onEdit = { dialog = ChecklistDialog.RenameItem(item) },
                         onDelete = { dialog = ChecklistDialog.DeleteItem(item) },
+                        onMarkUnfinished = { repository.markUnfinished(item, !item.unfinished) },
                     )
                 } else {
                     ChecklistItemRow(item = item, onToggle = { repository.toggle(item) })
@@ -162,6 +171,35 @@ fun ChecklistScreen(contextId: String, title: String, onBack: () -> Unit) {
                     onClick = { dialog = ChecklistDialog.AddItem(contextId) },
                     modifier = Modifier.padding(horizontal = 8.dp),
                 ) { Text(text = "新增清单项") }
+            }
+            // 规格文档第 6.5 节：下班清单里，有还没有处理的未完成事项时才显示这一项，点击后展开。
+            val pending = unfinishedItems(unfinished)
+            if (contextId == ContextIds.LEAVE_OFFICE && !editing && pending.isNotEmpty()) {
+                item(key = "unfinished_header") {
+                    Text(
+                        text = if (unfinishedExpanded) "收起未完成事项" else "未完成事项（${pending.size}）",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { unfinishedExpanded = !unfinishedExpanded }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
+                if (unfinishedExpanded) {
+                    items(pending, key = { "unfinished_${it.id}" }) { entry ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${entry.title}（${contextTitles[entry.contextId] ?: entry.contextId}）",
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { repository.resolveUnfinished(entry) }) { Text(text = "标记为已处理") }
+                        }
+                    }
+                }
             }
             // 内置的八个情境不能删除。
             if (contextId !in builtInContextIds) {
@@ -271,6 +309,7 @@ private fun EditableItemRow(
     item: ChecklistItemEntity,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onMarkUnfinished: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -283,5 +322,8 @@ private fun EditableItemRow(
         )
         TextButton(onClick = onEdit) { Text(text = "修改") }
         TextButton(onClick = onDelete) { Text(text = "删除") }
+        TextButton(onClick = onMarkUnfinished) {
+            Text(text = if (item.unfinished) "取消未完成事项" else "标记为未完成事项")
+        }
     }
 }

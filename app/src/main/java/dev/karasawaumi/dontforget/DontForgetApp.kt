@@ -67,7 +67,7 @@ class DontForgetApp : Application() {
         database = Room.databaseBuilder(this, AppDatabase::class.java, "dont-forget.db")
             .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
             .addMigrations(AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7)
-            .addMigrations(AppDatabase.MIGRATION_7_8)
+            .addMigrations(AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9)
             .build()
         reminderRepository = ReminderRepository(database, this, appScope)
         alarmScheduler = TimeAlarmScheduler(this)

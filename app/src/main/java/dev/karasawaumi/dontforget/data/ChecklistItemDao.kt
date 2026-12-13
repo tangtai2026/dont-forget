@@ -13,6 +13,10 @@ interface ChecklistItemDao {
     @Query("SELECT * FROM checklist_item WHERE contextId = :contextId ORDER BY sortOrder, id")
     fun observeByContext(contextId: String): Flow<List<ChecklistItemEntity>>
 
+    /** 所有情境中被标记为未完成事项的清单项。 */
+    @Query("SELECT * FROM checklist_item WHERE unfinished = 1 ORDER BY id")
+    fun observeUnfinished(): Flow<List<ChecklistItemEntity>>
+
     @Query("SELECT COUNT(*) FROM checklist_item")
     suspend fun count(): Int
 

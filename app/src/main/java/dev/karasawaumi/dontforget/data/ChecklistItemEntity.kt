@@ -15,4 +15,12 @@ data class ChecklistItemEntity(
     val title: String,
     val sortOrder: Int,
     val checked: Boolean = false,
+    /** 用户把它标记为“未完成事项”（规格文档第 6.5 节）。 */
+    val unfinished: Boolean = false,
+    /** 用户已经在下班清单中把它标记为已处理，之后不再出现。 */
+    val resolved: Boolean = false,
 )
+
+/** 下班清单里显示的未完成事项：被标记过，并且还没有标记为已处理。 */
+fun unfinishedItems(items: List<ChecklistItemEntity>): List<ChecklistItemEntity> =
+    items.filter { it.unfinished && !it.resolved }

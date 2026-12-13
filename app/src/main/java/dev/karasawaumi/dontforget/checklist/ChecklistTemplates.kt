@@ -24,7 +24,8 @@ val builtInChecklists = listOf(
     ChecklistTemplate(ContextIds.WAKE, "起床", listOf("衣物", "今日日程")),
     ChecklistTemplate(ContextIds.LEAVE_HOME, "出门", listOf("钥匙", "钱包", "手机", "门锁")),
     ChecklistTemplate(ContextIds.ARRIVE_OFFICE, "到公司", listOf("工牌", "打卡", "今日任务")),
-    ChecklistTemplate(ContextIds.LEAVE_OFFICE, "下班", listOf("电脑", "文件", "未完成事项")),
+    // 规格文档第 6.5 节：未完成事项由其他清单里标记的事项动态生成，不再是清单里的固定一项。
+    ChecklistTemplate(ContextIds.LEAVE_OFFICE, "下班", listOf("电脑", "文件")),
     ChecklistTemplate(ContextIds.ARRIVE_HOME, "回家", listOf("买菜", "取快递", "缴费")),
     ChecklistTemplate(ContextIds.BEDTIME, "睡前", listOf("门锁", "闹钟", "充电")),
     ChecklistTemplate(ContextIds.TRIP, "出远门", listOf("证件", "机票", "药品", "行李")),

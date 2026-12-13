@@ -13,7 +13,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EventRecordEntity::class,
         PlaceEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -133,6 +133,16 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `settings` ADD COLUMN `tripKeywords` TEXT NOT NULL DEFAULT '$DEFAULT_TRIP_KEYWORDS'")
                 db.execSQL("ALTER TABLE `reminder_record` ADD COLUMN `mergedContextIds` TEXT")
+            }
+        }
+
+        /** 第 9 版给清单项增加了“未完成事项”和“已处理”两个标记。 */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `checklist_item` ADD COLUMN `unfinished` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `checklist_item` ADD COLUMN `resolved` INTEGER NOT NULL DEFAULT 0")
+                // 下班清单里原来固定的一项“未完成事项”改由标记的事项生成（规格文档第 6.5 节），删掉固定的一项。
+                db.execSQL("DELETE FROM `checklist_item` WHERE contextId = 'leave_office' AND title = '未完成事项'")
             }
         }
     }

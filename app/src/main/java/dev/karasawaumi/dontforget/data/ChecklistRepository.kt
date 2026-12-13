@@ -20,8 +20,20 @@ class ChecklistRepository(
     fun observeItems(contextId: String): Flow<List<ChecklistItemEntity>> =
         dao.observeByContext(contextId)
 
+    fun observeUnfinished(): Flow<List<ChecklistItemEntity>> = dao.observeUnfinished()
+
     fun toggle(item: ChecklistItemEntity) {
         scope.launch { dao.update(item.copy(checked = !item.checked)) }
+    }
+
+    /** 把一项标记为未完成事项，或者取消标记。 */
+    fun markUnfinished(item: ChecklistItemEntity, unfinished: Boolean = true) {
+        scope.launch { dao.update(item.copy(unfinished = unfinished, resolved = false)) }
+    }
+
+    /** 在下班清单中把一条未完成事项标记为已处理。 */
+    fun resolveUnfinished(item: ChecklistItemEntity) {
+        scope.launch { dao.update(item.copy(resolved = true)) }
     }
 
     /** 在清单末尾新增一项。 */
