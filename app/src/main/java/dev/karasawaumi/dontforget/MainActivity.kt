@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -26,6 +27,7 @@ import dev.karasawaumi.dontforget.ui.ChecklistScreen
 import dev.karasawaumi.dontforget.ui.HomeScreen
 import dev.karasawaumi.dontforget.ui.JudgmentScreen
 import dev.karasawaumi.dontforget.ui.SettingsScreen
+import dev.karasawaumi.dontforget.ui.theme.DontForgetTheme
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -82,8 +84,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         requestedContextId.value = intent.getStringExtra(EXTRA_CONTEXT_ID)
         setContent {
-            MaterialTheme {
-                Surface {
+            DontForgetTheme {
+                Surface(color = MaterialTheme.colorScheme.background) {
                     // 当前打开的情境编号，为空时显示首页。
                     var openedContextId by rememberSaveable {
                         mutableStateOf(requestedContextId.value)
@@ -145,6 +147,13 @@ class MainActivity : ComponentActivity() {
                             onRequestLocationPermission = { requestLocationPermission() },
                             onRequestCalendarPermission = {
                                 requestCalendarPermission.launch(Manifest.permission.READ_CALENDAR)
+                            },
+                            // 没有通知权限时，只能由用户在系统设置里打开。
+                            onOpenNotificationSettings = {
+                                startActivity(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                                )
                             },
                         )
                     }
